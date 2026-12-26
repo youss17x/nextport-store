@@ -1753,10 +1753,12 @@ void np_load_config(NpApp *app) {
         fclose(f);
         buf[n] = '\0';
         char url[NP_MAX_URL];
-        if (json_get_str(buf, buf + n, "catalog_url", url, sizeof(url)) && url[0]) {
+        if (json_get_str(buf, buf + n, "catalog_url", url, sizeof(url)) && url[0] &&
+            !strstr(url, "githubusercontent.com") && !strstr(url, "github.io")) {
             strncpy(app->catalog_url, url, sizeof(app->catalog_url) - 1);
         }
-        if (json_get_str(buf, buf + n, "backup_url", url, sizeof(url)) && url[0]) {
+        if (json_get_str(buf, buf + n, "backup_url", url, sizeof(url)) && url[0] &&
+            !strstr(url, "githubusercontent.com") && !strstr(url, "github.io")) {
             strncpy(app->backup_url, url, sizeof(app->backup_url) - 1);
         }
         if (strstr(buf, "\"bgm_volume\"")) {
@@ -1872,12 +1874,9 @@ static void maybe_clear_art_cache(const char *json, size_t len) {
 }
 
 bool np_fetch_catalog(NpApp *app) {
-    const char *urls[3] = { app->catalog_url, app->backup_url, NP_DEFAULT_FALLBACK_URL };
-    for (int u = 0; u < 3; u++) {
+    const char *urls[2] = { app->catalog_url, app->backup_url };
+    for (int u = 0; u < 2; u++) {
         if (!urls[u] || !urls[u][0]) continue;
-        /* Skip duplicate fallback URL if already tried */
-        if (u == 2 && (strcmp(urls[2], app->catalog_url) == 0 || strcmp(urls[2], app->backup_url) == 0))
-            continue;
         char fetch_url[600];
         if (strchr(urls[u], '?'))
             snprintf(fetch_url, sizeof(fetch_url), "%s", urls[u]);
@@ -1974,7 +1973,7 @@ bool np_check_app_update(bool apply_if_newer, char *msg_buf, size_t msg_cap) {
     }
 
     if (!eboot_url[0]) {
-        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "NextPort v%s available on GitHub", remote_ver);
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "NextPort v%s update available", remote_ver);
         return false;
     }
 

@@ -18,12 +18,11 @@
 #define NP_FAV_PATH "/data/nextport/favorites.json"
 #define NP_CACHE_CATALOG "/data/nextport/catalog_cache.json"
 
-/* Default online URLs (configure in assets/config.json or via Settings -> Catalog URL) */
+/* Default online URLs (Cloudflare Worker — permanent primary, zero GitHub dependency) */
 #define NP_APP_VERSION          "1.0.0"
 #define NP_DEFAULT_CATALOG_URL  "https://nextport-dl.a-fzc17.workers.dev/catalog.json"
-#define NP_DEFAULT_BACKUP_URL   "https://raw.githubusercontent.com/youss17x/nextport-store/main/catalog.json"
-#define NP_DEFAULT_FALLBACK_URL "https://youss17x.github.io/nextport-store/catalog.json"
-#define NP_UPDATE_MANIFEST_URL  "https://raw.githubusercontent.com/youss17x/nextport-store/main/updates.json"
+#define NP_DEFAULT_BACKUP_URL   ""
+#define NP_UPDATE_MANIFEST_URL  "https://nextport-dl.a-fzc17.workers.dev/updates.json"
 
 /* UI Colors (0xAABBGGRR for PS5 RGBA8 little-endian framebuffer) */
 static inline uint32_t np_rgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
