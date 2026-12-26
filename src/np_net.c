@@ -50,7 +50,20 @@ extern int sceHttp2DeleteTemplate(int tmpl_id);
 #define p_http2_set_redirect sceHttp2SetAutoRedirect
 #define p_http2_set_conn_to  sceHttp2SetConnectTimeOut
 #define p_http2_set_recv_to  sceHttp2SetRecvTimeOut
-#define p_http2_create_req   sceHttp2CreateRequestWithURL
+#define NP_WORKER_HOST       "nextport-dl.a-fzc17.workers.dev"
+#ifndef NP_WORKER_KEY
+#define NP_WORKER_KEY        ""
+#endif
+
+static int np_http2_create_req_auth(int tmpl_id, const char *method, const char *url, uint64_t clen) {
+    int req = sceHttp2CreateRequestWithURL(tmpl_id, method, url, clen);
+    if (req >= 0 && NP_WORKER_KEY[0] && url && strstr(url, NP_WORKER_HOST) != NULL) {
+        (void)sceHttp2AddRequestHeader(req, "X-NextPort-Key", NP_WORKER_KEY, 0);
+    }
+    return req;
+}
+
+#define p_http2_create_req   np_http2_create_req_auth
 #define p_http2_add_hdr      sceHttp2AddRequestHeader
 #define p_http2_send_req     sceHttp2SendRequest
 #define p_http2_status       sceHttp2GetStatusCode
@@ -1052,6 +1065,28 @@ bool np_dpi_install_pkg(const NpGame *game, char *err_buf, size_t err_cap) {
         }
     }
 
+    /* Attach Worker auth query token for Sony BGFT (which does not send custom headers). */
+    if (NP_WORKER_KEY[0] && strstr(dpi_target, NP_WORKER_HOST) != NULL && strstr(dpi_target, "k=") == NULL) {
+        size_t cur_len = strlen(dpi_target);
+        const char *sep = strchr(dpi_target, '?') ? "&k=" : "?k=";
+        if (cur_len + strlen(sep) + strlen(NP_WORKER_KEY) + 1 < sizeof(dpi_target)) {
+            strcat(dpi_target, sep);
+            strcat(dpi_target, NP_WORKER_KEY);
+        }
+    }
+
+    char icon_target[512];
+    strncpy(icon_target, game->icon_url, sizeof(icon_target) - 1);
+    icon_target[sizeof(icon_target) - 1] = '\0';
+    if (NP_WORKER_KEY[0] && strstr(icon_target, NP_WORKER_HOST) != NULL && strstr(icon_target, "k=") == NULL) {
+        size_t cur_len = strlen(icon_target);
+        const char *sep = strchr(icon_target, '?') ? "&k=" : "?k=";
+        if (cur_len + strlen(sep) + strlen(NP_WORKER_KEY) + 1 < sizeof(icon_target)) {
+            strcat(icon_target, sep);
+            strcat(icon_target, NP_WORKER_KEY);
+        }
+    }
+
     /* Tier 1: Try Direct Sony BGFT if privileged libSceAppInstUtil is available in this environment */
     if (g_fn_install_by_pkg) {
         memset(&g_playgo_info, 0, sizeof(g_playgo_info));
@@ -1064,7 +1099,7 @@ bool np_dpi_install_pkg(const NpGame *game, char *err_buf, size_t err_cap) {
         meta.playgo_scenario_id = "";
         meta.content_id         = "";
         meta.content_name       = game->title[0] ? game->title : "NextPort Game";
-        meta.icon_url           = game->icon_url;
+        meta.icon_url           = icon_target;
         int rc = g_fn_install_by_pkg(&meta, &pkg_info, &g_playgo_info);
         FILE *bf = fopen(NP_DATA_DIR "/bgft.log", "ab");
         if (bf) {
@@ -1080,7 +1115,7 @@ bool np_dpi_install_pkg(const NpGame *game, char *err_buf, size_t err_cap) {
     /* Tier 1.5: NextPort BGFT Helper Payload (auto-deployed via elfldr 127.0.0.1:9021 -> 127.0.0.1:12805) */
     if (np_bgft_helper_install_url(dpi_target,
                                    game->title[0] ? game->title : "NextPort Game",
-                                   game->icon_url, err_buf, err_cap)) {
+                                   icon_target, err_buf, err_cap)) {
         return true;
     }
 
@@ -1088,7 +1123,7 @@ bool np_dpi_install_pkg(const NpGame *game, char *err_buf, size_t err_cap) {
     char enc_url[1024], enc_name[384], enc_icon[1024];
     url_encode_form(dpi_target, enc_url, sizeof(enc_url));
     url_encode_form(game->title[0] ? game->title : "NextPort Game", enc_name, sizeof(enc_name));
-    url_encode_form(game->icon_url, enc_icon, sizeof(enc_icon));
+    url_encode_form(icon_target, enc_icon, sizeof(enc_icon));
 
     char form_body[2560];
     int blen = snprintf(form_body, sizeof(form_body),
@@ -1117,7 +1152,7 @@ bool np_dpi_install_pkg(const NpGame *game, char *err_buf, size_t err_cap) {
                          "{\"url\":\"%s\",\"content_name\":\"%s\",\"icon_url\":\"%s\"}\n",
                          dpi_target,
                          game->title[0] ? game->title : "NextPort Game",
-                         game->icon_url);
+                         icon_target);
     if (tcp_send_recv(9090, v1_req, (size_t)v1len, resp, sizeof(resp))) {
         if (strstr(resp, "0") || strstr(resp, "ok")) return true;
     }
