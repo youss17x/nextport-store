@@ -1,0 +1,40 @@
+#ifndef NP_NET_H
+#define NP_NET_H
+
+#include "np_types.h"
+
+bool np_net_init(void);
+
+/* HTTP(S) GET into a malloc'd buffer (caller frees *out_buf). Supports HTTP/1.1, HTTP/2, HTTPS, redirects. */
+bool np_http_get_mem(const char *url, uint8_t **out_buf, size_t *out_len, int *out_status);
+
+/* Send PKG URL + Title + Icon to etaHEN Direct Package Installer (DPI v2 on 12800, fallback v1 on 9090). */
+bool np_dpi_install_pkg(const NpGame *game, char *err_buf, size_t err_cap);
+
+/* Start background thread to download .pkg to selected disk and trigger install. */
+bool np_start_pkg_download(NpApp *app, const NpGame *game);
+
+/* Install a local .pkg file directly via libSceAppInstUtil (optionally deleting after install). */
+bool np_install_local_pkg(const char *pkg_path, bool delete_after, char *msg_buf, size_t msg_cap);
+
+/* Check if a Title ID is installed on the PS5 (uses dynamic libSceAppInstUtil or /user/app fallback). */
+bool np_check_game_installed(const char *title_id);
+
+/* Load/Save config.json and favorites.json */
+void np_load_config(NpApp *app);
+void np_save_config(const NpApp *app);
+void np_load_favorites(NpApp *app);
+void np_save_favorites(const NpApp *app);
+
+/* Load catalog from network (with cache fallback to /data/nextport/catalog_cache.json). */
+bool np_fetch_catalog(NpApp *app);
+
+/* Check updates.json on GitHub; if apply_if_newer is true, atomically update /data/homebrew/PPSA13099/. */
+bool np_check_app_update(bool apply_if_newer, char *msg_buf, size_t msg_cap);
+
+/* Download and decode a game's icon / background into RAM (with disk cache in /data/nextport/cache/). */
+void np_load_game_icon(NpGame *g);
+void np_load_game_bg(NpGame *g);
+bool np_load_hero_bg_into(const NpGame *g, uint32_t *dst_buf, int dst_w, int dst_h);
+
+#endif /* NP_NET_H */

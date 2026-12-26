@@ -1,0 +1,6 @@
+{
+  "version": "1.0.0",
+  "eboot_url": "https://github.com/youss17x/nextport-store/releases/latest/download/eboot.bin",
+  "helper_url": "https://github.com/youss17x/nextport-store/releases/latest/download/np_bgft_helper.elf",
+  "notes": "NextPort Store v1.0.0 initial release"
+}

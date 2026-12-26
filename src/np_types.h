@@ -1,0 +1,148 @@
+#ifndef NP_TYPES_H
+#define NP_TYPES_H
+
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+
+#define NP_SCREEN_W 1920
+#define NP_SCREEN_H 1080
+#define NP_MAX_GAMES 64
+#define NP_MAX_STR 256
+#define NP_MAX_URL 512
+#define NP_MAX_DESC 512
+
+#define NP_DATA_DIR "/data/nextport"
+#define NP_PKG_DIR  "/data/pkg"
+#define NP_CFG_PATH "/data/nextport/config.json"
+#define NP_FAV_PATH "/data/nextport/favorites.json"
+#define NP_CACHE_CATALOG "/data/nextport/catalog_cache.json"
+
+/* Default online URLs (configure in assets/config.json or via Settings -> Catalog URL) */
+#define NP_APP_VERSION          "1.0.0"
+#define NP_DEFAULT_CATALOG_URL  "https://nextport-dl.a-fzc17.workers.dev/catalog.json"
+#define NP_DEFAULT_BACKUP_URL   "https://raw.githubusercontent.com/youss17x/nextport-store/main/catalog.json"
+#define NP_DEFAULT_FALLBACK_URL "https://youss17x.github.io/nextport-store/catalog.json"
+#define NP_UPDATE_MANIFEST_URL  "https://nextport-dl.a-fzc17.workers.dev/updates.json"
+
+/* UI Colors (0xAABBGGRR for PS5 RGBA8 little-endian framebuffer) */
+static inline uint32_t np_rgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+    return ((uint32_t)a << 24) | ((uint32_t)b << 16) | ((uint32_t)g << 8) | (uint32_t)r;
+}
+
+typedef struct {
+    uint32_t *pixels; /* RGBA8 */
+    int w;
+    int h;
+} NpImage;
+
+typedef struct {
+    char id[32];            /* e.g. PPSA13020 */
+    char title[128];        /* e.g. Prince of Persia: The Forgotten Sands */
+    char version[32];       /* e.g. 1.0.0 */
+    char category[32];      /* Action, Adventure, Racing, Sports */
+    char size_str[32];      /* e.g. 5.47 GB */
+    uint64_t size_bytes;
+    char description[NP_MAX_DESC];
+    char features[NP_MAX_STR];
+    char pkg_url[NP_MAX_URL];
+    char icon_url[NP_MAX_URL];
+    char bg_url[NP_MAX_URL];
+    bool installed;
+    bool favorite;
+    bool icon_loaded;
+    bool bg_loaded;
+    NpImage icon;
+    NpImage bg;
+} NpGame;
+
+typedef enum {
+    NP_DL_IDLE = 0,
+    NP_DL_RUNNING,
+    NP_DL_INSTALLING,
+    NP_DL_DONE,
+    NP_DL_ERROR,
+    NP_DL_CANCELLED
+} NpDlStatus;
+
+typedef struct {
+    volatile NpDlStatus status;
+    volatile int cancel_requested;
+    volatile int pause_requested;
+    volatile uint64_t downloaded;
+    volatile uint64_t total;
+    volatile double speed_mbps;
+    char game_title[128];
+    char title_id[32];
+    char dest_path[256];
+    char status_msg[256];
+} NpDownloadState;
+
+typedef enum {
+    NP_PAGE_DISCOVER = 0,
+    NP_PAGE_BROWSE,
+    NP_PAGE_DOWNLOADS,
+    NP_PAGE_SETTINGS,
+    NP_PAGE_COUNT
+} NpPage;
+
+typedef enum {
+    NP_MODAL_NONE = 0,
+    NP_MODAL_DETAIL,
+    NP_MODAL_DOWNLOADING
+} NpModal;
+
+typedef struct {
+    char store_name[64];
+    char store_subtitle[128];
+    char catalog_url[NP_MAX_URL];
+    char backup_url[NP_MAX_URL];
+    char search_query[128];
+
+    NpGame games[NP_MAX_GAMES];
+    int game_count;
+
+    int filtered_idx[NP_MAX_GAMES];
+    int filtered_count;
+
+    NpPage page;
+    NpModal modal;
+
+    /* Discover page state */
+    int disc_idx;        /* selected game index in games[] (0..game_count-1) */
+    int disc_focus;      /* 0 = left rail, 1 = Hero "Install" btn, 2 = Hero "Favorite" btn */
+    float disc_scroll_y;
+
+    /* Browse / Search / Favorites grid state */
+    int browse_cat;      /* 0=All, 1=Action, 2=Adventure, 3=Racing, 4=Sports, 5=Installed */
+    int grid_sel;
+    float grid_scroll_y;
+
+    /* Detail & Settings state */
+    int detail_btn;      /* 0=Direct Install (BGFT), 1=Download to Disk, 2=Back */
+    int settings_btn;    /* 0..6 in 2-column Pro Settings */
+    int dl_sel;          /* selected local .pkg in Downloads page */
+
+    /* Persistent Store Settings */
+    int  bgm_volume;       /* 0=Off, 100=On */
+    int  language;         /* 0=EN, 1=AR, 2=FR, 3=ES, 4=DE, 5=IT, 6=PT */
+    int  pkg_dl_mode;      /* 0=Ask, 1=Direct PS5 Queue, 2=Save to Disk */
+    int  dl_disk;          /* 0=Internal (/data/pkg), 1=USB Drive (/mnt/usb0) */
+    bool delete_pkg_after; /* true=Delete local .pkg after successful install */
+
+    float pulse_t;
+    NpDownloadState dl;
+
+    char toast_msg[256];
+    int toast_frames;
+    bool toast_is_error;
+
+    bool online_ok;
+    bool bgm_muted;
+    char net_status[128];
+
+    NpImage default_bg;
+    NpImage logo;
+} NpApp;
+
+#endif /* NP_TYPES_H */

@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="268" height="56" viewBox="0 0 268 56" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="268" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0A1326"/>
+      <stop offset="50%" stop-color="#102244"/>
+      <stop offset="100%" stop-color="#091122"/>
+    </linearGradient>
+    <linearGradient id="borderGrad" x1="0" y1="0" x2="268" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0070D1"/>
+      <stop offset="50%" stop-color="#00D4FF"/>
+      <stop offset="100%" stop-color="#4F8CFF"/>
+    </linearGradient>
+    <linearGradient id="cupGrad" x1="22" y1="18" x2="46" y2="42" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFD66B"/>
+      <stop offset="100%" stop-color="#FF9F2E"/>
+    </linearGradient>
+    <linearGradient id="shimmerGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#7CE8FF" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="pillClip">
+      <rect x="2" y="2" width="264" height="52" rx="26"/>
+    </clipPath>
+    <style>
+      .shimmer {
+        animation: sweep 3.8s ease-in-out infinite;
+      }
+      .steam1 {
+        animation: rise 2.4s ease-in-out infinite;
+      }
+      .steam2 {
+        animation: rise 2.4s ease-in-out 0.7s infinite;
+      }
+      .steam3 {
+        animation: rise 2.4s ease-in-out 1.4s infinite;
+      }
+      .pulse {
+        animation: glow 3s ease-in-out infinite;
+      }
+      @keyframes sweep {
+        0% { transform: translateX(-140px); }
+        45%, 100% { transform: translateX(340px); }
+      }
+      @keyframes rise {
+        0% { transform: translateY(3px); opacity: 0; }
+        45% { opacity: 0.95; }
+        100% { transform: translateY(-5px); opacity: 0; }
+      }
+      @keyframes glow {
+        0%, 100% { opacity: 0.72; }
+        50% { opacity: 1; }
+      }
+    </style>
+  </defs>
+
+  <!-- Glass Pill Body -->
+  <rect x="2" y="2" width="264" height="52" rx="26" fill="url(#bgGrad)"/>
+
+  <!-- Top Glass Highlight -->
+  <path d="M28 3.5H240C252 3.5 262 11 264 21C250 13 230 10 134 10C38 10 18 13 4 21C6 11 16 3.5 28 3.5Z" fill="#FFFFFF" fill-opacity="0.06" clip-path="url(#pillClip)"/>
+
+  <!-- Animated Shimmer Sweep -->
+  <g clip-path="url(#pillClip)">
+    <polygon class="shimmer" points="0,0 56,0 32,56 -24,56" fill="url(#shimmerGrad)"/>
+  </g>
+
+  <!-- Glowing PS5 Border -->
+  <rect class="pulse" x="2" y="2" width="264" height="52" rx="26" stroke="url(#borderGrad)" stroke-width="1.8"/>
+
+  <!-- Coffee Cup Icon Circle -->
+  <circle cx="34" cy="28" r="17" fill="#0070D1" fill-opacity="0.2" stroke="#00D4FF" stroke-opacity="0.4" stroke-width="1"/>
+
+  <!-- Animated Steam -->
+  <path class="steam1" d="M29 19.5C28.2 18 29.8 16.5 29 15" stroke="#7CE8FF" stroke-width="1.4" stroke-linecap="round"/>
+  <path class="steam2" d="M33.5 19C32.7 17.5 34.3 16 33.5 14.5" stroke="#FFD66B" stroke-width="1.4" stroke-linecap="round"/>
+  <path class="steam3" d="M38 19.5C37.2 18 38.8 16.5 38 15" stroke="#7CE8FF" stroke-width="1.4" stroke-linecap="round"/>
+
+  <!-- Cup Body & Handle -->
+  <path d="M25.5 23.5H40.5V31C40.5 34.6 37.6 37.5 34 37.5H32C28.4 37.5 25.5 34.6 25.5 31V23.5Z" fill="url(#cupGrad)"/>
+  <path d="M40.5 25.5H42.3C43.9 25.5 45.2 26.8 45.2 28.4C45.2 30 43.9 31.3 42.3 31.3H40.5" stroke="#FFBE4F" stroke-width="2" stroke-linecap="round"/>
+  <rect x="24.5" y="38.2" width="17" height="2" rx="1" fill="#7CE8FF" fill-opacity="0.7"/>
+
+  <!-- Text -->
+  <text x="64" y="27" fill="#FFFFFF" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" letter-spacing="0.2">Buy Me a Coffee</text>
+  <text x="64" y="41.5" fill="#7CE8FF" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="500" letter-spacing="0.4" opacity="0.9">Support NextPort • Ko-fi</text>
+
+  <!-- Subtle Right Chevron -->
+  <path d="M242 23.5L246.5 28L242 32.5" stroke="#00D4FF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"/>
+</svg>
