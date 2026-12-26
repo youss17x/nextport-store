@@ -23,7 +23,7 @@
 #define NP_DEFAULT_CATALOG_URL  "https://nextport-dl.a-fzc17.workers.dev/catalog.json"
 #define NP_DEFAULT_BACKUP_URL   "https://raw.githubusercontent.com/youss17x/nextport-store/main/catalog.json"
 #define NP_DEFAULT_FALLBACK_URL "https://youss17x.github.io/nextport-store/catalog.json"
-#define NP_UPDATE_MANIFEST_URL  "https://nextport-dl.a-fzc17.workers.dev/updates.json"
+#define NP_UPDATE_MANIFEST_URL  "https://raw.githubusercontent.com/youss17x/nextport-store/main/updates.json"
 
 /* UI Colors (0xAABBGGRR for PS5 RGBA8 little-endian framebuffer) */
 static inline uint32_t np_rgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
