@@ -8,6 +8,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <ps5/kernel.h>
 #include <signal.h>
 #include <stdint.h>
@@ -19,7 +20,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-#define NP_HELPER_PORT 12810
+#define NP_HELPER_PORT 12812
 #define NP_HELPER_LOG  "/data/nextport/bgft_helper.log"
 
 typedef struct {
@@ -111,6 +112,118 @@ static int load_appinst(void) {
     return h ? 0 : -1;
 }
 
+static pthread_mutex_t g_bgft_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int helper_read_ver(const char *tid, char *out, size_t cap) {
+    const char *fmts[2] = {
+        "/user/appmeta/%s/param.json",
+        "/system_data/priv/appmeta/%s/param.json"
+    };
+    char path[256];
+    char pbuf[4096];
+    for (int i = 0; i < 2; i++) {
+        snprintf(path, sizeof(path), fmts[i], tid);
+        FILE *f = fopen(path, "rb");
+        if (!f) continue;
+        size_t n = fread(pbuf, 1, sizeof(pbuf) - 1, f);
+        fclose(f);
+        if (n == 0) continue;
+        pbuf[n] = '\0';
+        const char *k = strstr(pbuf, "\"contentVersion\"");
+        if (!k) continue;
+        const char *colon = strchr(k + 16, ':');
+        if (!colon) continue;
+        const char *q1 = strchr(colon + 1, '"');
+        if (!q1) continue;
+        q1++;
+        const char *q2 = strchr(q1, '"');
+        if (!q2 || q2 <= q1 || (size_t)(q2 - q1) >= cap) continue;
+        size_t vlen = (size_t)(q2 - q1);
+        memcpy(out, q1, vlen);
+        out[vlen] = '\0';
+        return 1;
+    }
+    return 0;
+}
+
+static void helper_parse_ver3(const char *s, int *a, int *b, int *c) {
+    *a = *b = *c = 0;
+    if (!s) return;
+    while (*s == 'v' || *s == 'V' || *s == ' ') s++;
+    char *end = NULL;
+    *a = (int)strtol(s, &end, 10);
+    if (end && *end == '.') {
+        s = end + 1;
+        *b = (int)strtol(s, &end, 10);
+        if (end && *end == '.') {
+            s = end + 1;
+            *c = (int)strtol(s, NULL, 10);
+        }
+    }
+}
+
+static int helper_cmp_ver(const char *a, const char *b) {
+    int a0, a1, a2, b0, b1, b2;
+    helper_parse_ver3(a, &a0, &a1, &a2);
+    helper_parse_ver3(b, &b0, &b1, &b2);
+    if (a0 != b0) return (a0 < b0) ? -1 : 1;
+    if (a1 != b1) return (a1 < b1) ? -1 : 1;
+    if (a2 != b2) return (a2 < b2) ? -1 : 1;
+    return 0;
+}
+
+typedef struct {
+    char tid[32];
+    char patch_ver[32];
+    char url[512];
+    char title[192];
+    char icon[512];
+} WatchPatchJob;
+
+static void *watch_patch_thread(void *arg) {
+    WatchPatchJob *job = (WatchPatchJob *)arg;
+    /* Wait up to 45 minutes (675 * 4s) for Base PKG to finish installing, then auto-queue the delta patch.
+     * Runs inside this independent background daemon, so it keeps working even if NextPort Store is closed! */
+    for (int tries = 0; tries < 675; tries++) {
+        sleep(4);
+        char cur_ver[32] = {0};
+        if (!helper_read_ver(job->tid, cur_ver, sizeof(cur_ver))) {
+            continue;
+        }
+        if (job->patch_ver[0] && helper_cmp_ver(cur_ver, job->patch_ver) >= 0) {
+            break; /* Already updated */
+        }
+        if (!g_fn_install_by_pkg) break;
+
+        pthread_mutex_lock(&g_bgft_lock);
+        memset(&g_playgo_info, 0, sizeof(g_playgo_info));
+        NpAppInstallPkgInfo pkg_info;
+        memset(&pkg_info, 0, sizeof(pkg_info));
+        NpBgftMetaInfo meta;
+        memset(&meta, 0, sizeof(meta));
+        meta.uri                = job->url;
+        meta.ex_uri             = "";
+        meta.playgo_scenario_id = "";
+        meta.content_id         = "";
+        meta.content_name       = job->title[0] ? job->title : "NextPort Update";
+        meta.icon_url           = job->icon;
+        meta.slot               = 0;
+        meta.flag               = 0;
+        int rc = g_fn_install_by_pkg(&meta, &pkg_info, &g_playgo_info);
+        pthread_mutex_unlock(&g_bgft_lock);
+
+        char lbuf[256];
+        snprintf(lbuf, sizeof(lbuf), "WATCH_PATCH tid=%s rc=0x%08x title=%.120s",
+                 job->tid, (unsigned)rc, meta.content_name);
+        log_line(lbuf);
+        if (rc == 0) {
+            break; /* Patch accepted by BGFT! */
+        }
+    }
+    free(job);
+    return NULL;
+}
+
 static void handle_client(int cfd) {
     struct timeval tv = { 5, 0 };
     (void)setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
@@ -190,6 +303,7 @@ static void handle_client(int cfd) {
         }
         if (!title[0]) title = "NextPort Game";
 
+        pthread_mutex_lock(&g_bgft_lock);
         memset(&g_playgo_info, 0, sizeof(g_playgo_info));
         NpAppInstallPkgInfo pkg_info;
         memset(&pkg_info, 0, sizeof(pkg_info));
@@ -205,10 +319,11 @@ static void handle_client(int cfd) {
         meta.flag               = 0;
 
         int rc = g_fn_install_by_pkg(&meta, &pkg_info, &g_playgo_info);
+        pthread_mutex_unlock(&g_bgft_lock);
 
-        char lbuf[640];
-        snprintf(lbuf, sizeof(lbuf), "URL rc=0x%08x title=%s uri=%.256s",
-                 (unsigned)rc, title, url);
+        char lbuf[320];
+        snprintf(lbuf, sizeof(lbuf), "URL rc=0x%08x title=%.200s",
+                 (unsigned)rc, title);
         log_line(lbuf);
 
         char rbuf[64];
@@ -240,6 +355,55 @@ static void handle_client(int cfd) {
             snprintf(rbuf, sizeof(rbuf), "ERR 0x%08x\n", (unsigned)rc);
         }
         send_reply(cfd, rbuf);
+        return;
+    }
+
+    if (strncmp(buf, "VER|", 4) == 0) {
+        const char *tid = buf + 4;
+        char ver[32];
+        if (helper_read_ver(tid, ver, sizeof(ver))) {
+            char rbuf[64];
+            snprintf(rbuf, sizeof(rbuf), "OK %s\n", ver);
+            send_reply(cfd, rbuf);
+        } else {
+            send_reply(cfd, "ERR NOT_FOUND\n");
+        }
+        return;
+    }
+
+    if (strncmp(buf, "WATCH_PATCH|", 12) == 0) {
+        WatchPatchJob *job = (WatchPatchJob *)calloc(1, sizeof(WatchPatchJob));
+        if (!job) {
+            send_reply(cfd, "ERR OOM\n");
+            return;
+        }
+        /* Format: WATCH_PATCH|<tid>|<patch_ver>|<url>|<title>|<icon> */
+        char *p = buf + 12;
+        char *f1 = strchr(p, '|');
+        char *f2 = f1 ? strchr(f1 + 1, '|') : NULL;
+        char *f3 = f2 ? strchr(f2 + 1, '|') : NULL;
+        char *f4 = f3 ? strchr(f3 + 1, '|') : NULL;
+        if (!f1 || !f2 || !f3) {
+            free(job);
+            send_reply(cfd, "ERR BAD_ARGS\n");
+            return;
+        }
+        *f1 = '\0'; *f2 = '\0'; *f3 = '\0';
+        if (f4) *f4 = '\0';
+        strncpy(job->tid, p, sizeof(job->tid) - 1);
+        strncpy(job->patch_ver, f1 + 1, sizeof(job->patch_ver) - 1);
+        strncpy(job->url, f2 + 1, sizeof(job->url) - 1);
+        strncpy(job->title, f3 + 1, sizeof(job->title) - 1);
+        if (f4) strncpy(job->icon, f4 + 1, sizeof(job->icon) - 1);
+
+        pthread_t th;
+        if (pthread_create(&th, NULL, watch_patch_thread, job) == 0) {
+            pthread_detach(th);
+            send_reply(cfd, "OK WATCHING\n");
+        } else {
+            free(job);
+            send_reply(cfd, "ERR THREAD\n");
+        }
         return;
     }
 

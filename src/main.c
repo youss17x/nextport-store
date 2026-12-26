@@ -252,7 +252,22 @@ static void *smart_install_thread(void *arg) {
     return NULL;
 }
 
-static void trigger_smart_install(NpGame *g) {
+static void *smart_patch_thread(void *arg) {
+    NpGame *g = (NpGame *)arg;
+    char err[256] = {0};
+    if (np_dpi_install_patch(g, err, sizeof(err))) {
+        np_pad_set_lightbar(0, 220, 255);
+        show_toast("Update queued in PS5 Downloads/Copies!", false);
+    } else {
+        ui_feedback_error();
+        show_toast(err[0] ? err : "Update queue failed", true);
+    }
+    free(g);
+    g_install_busy = 0;
+    return NULL;
+}
+
+static void trigger_install_worker(NpGame *g, void *(*fn)(void *)) {
     if (!g) return;
     if (g_install_busy) return;
     NpGame *copy = (NpGame *)malloc(sizeof(NpGame));
@@ -266,7 +281,7 @@ static void trigger_smart_install(NpGame *g) {
     g_app.modal = NP_MODAL_NONE;
 
     pthread_t th;
-    if (pthread_create(&th, NULL, smart_install_thread, copy) == 0) {
+    if (pthread_create(&th, NULL, fn, copy) == 0) {
         pthread_detach(th);
     } else {
         free(copy);
@@ -276,14 +291,37 @@ static void trigger_smart_install(NpGame *g) {
     }
 }
 
+static void trigger_smart_install(NpGame *g) {
+    trigger_install_worker(g, smart_install_thread);
+}
+
+static void trigger_patch_install(NpGame *g) {
+    trigger_install_worker(g, smart_patch_thread);
+}
+
 static void handle_game_activate(NpGame *g) {
     if (!g) return;
-    /* Re-check live so an already-installed game cannot be accidentally re-queued
-     * (cancelling a duplicate PS5 BGFT download removes the existing installed app!) */
-    g->installed = np_check_game_installed(g->id);
+    /* Re-check live so an already-installed game (or already-applied update) cannot be re-queued */
+    np_refresh_game_install_state(g);
     if (g->installed) {
+        if (g->update_available && g->patch_url[0]) {
+            if (g_app.pkg_dl_mode == 1) {
+                trigger_patch_install(g);
+            } else {
+                g_app.detail_btn = 0;
+                g_app.modal = NP_MODAL_DETAIL;
+                ui_feedback_select();
+            }
+            return;
+        }
         ui_feedback_back();
-        show_toast("Already installed on PS5 — delete from Home to reinstall", false);
+        if (g->patch_url[0] && g->patch_version[0]) {
+            char msg[128];
+            snprintf(msg, sizeof(msg), "Already up to date (v%s)", g->patch_version);
+            show_toast(msg, false);
+        } else {
+            show_toast("Already installed on PS5 — delete from Home to reinstall", false);
+        }
         return;
     }
     if (g_app.pkg_dl_mode == 1) {
@@ -412,25 +450,29 @@ static void handle_input(const NpPadState *pad) {
             g_app.modal = NP_MODAL_NONE;
             ui_feedback_back();
         } else if (pad->pressed & NP_BTN_CROSS) {
-#if NP_ENABLE_DISK_DOWNLOAD
-            if (g_app.detail_btn == 0) {
-                trigger_smart_install(g);
+            if (g->installed && g->update_available && g->patch_url[0]) {
+                trigger_patch_install(g);
             } else {
-                if (np_start_pkg_download(&g_app, g)) {
-                    ui_feedback_install();
-                    show_toast(L->toast_dl_bg, false);
-                    g_app.modal = NP_MODAL_NONE;
-                    g_app.page = NP_PAGE_DOWNLOADS;
-                    refresh_storage_and_pkgs();
-                    update_page_lightbar();
+#if NP_ENABLE_DISK_DOWNLOAD
+                if (g_app.detail_btn == 0) {
+                    trigger_smart_install(g);
                 } else {
-                    ui_feedback_error();
-                    show_toast(L->toast_dl_busy, true);
+                    if (np_start_pkg_download(&g_app, g)) {
+                        ui_feedback_install();
+                        show_toast(L->toast_dl_bg, false);
+                        g_app.modal = NP_MODAL_NONE;
+                        g_app.page = NP_PAGE_DOWNLOADS;
+                        refresh_storage_and_pkgs();
+                        update_page_lightbar();
+                    } else {
+                        ui_feedback_error();
+                        show_toast(L->toast_dl_busy, true);
+                    }
                 }
-            }
 #else
-            trigger_smart_install(g);
+                trigger_smart_install(g);
 #endif
+            }
         }
         return;
     }
@@ -687,9 +729,10 @@ static void render_featured_page(void) {
     np_gfx_round_rect(hx, by, 68, 28, 6, np_rgba(255, 255, 255, 250));
     np_text_draw(hx + 14, by + 4, "PS5", 18, true, np_rgba(10, 13, 20, 255));
 
-    /* Version in its own individual glass pill */
+    /* Version in its own individual glass pill (show latest patched version if available) */
     char ver_s[32];
-    snprintf(ver_s, sizeof(ver_s), "v%s", sel->version);
+    const char *disp_ver = (sel->patch_url[0] && sel->patch_version[0]) ? sel->patch_version : sel->version;
+    snprintf(ver_s, sizeof(ver_s), "v%s", disp_ver);
     int vx = hx + 80;
     int vw = np_text_measure(ver_s, 18, false) + 32;
     draw_glass_panel(vx, by - 2, vw, 32, 16,
@@ -705,13 +748,26 @@ static void render_featured_page(void) {
                      np_rgba(215, 235, 255, 98), true);
     np_text_draw(sx + 16, by + 3, sel->size_str, 18, false, np_rgba(240, 248, 255, 248));
 
+    int next_x = sx + sw + 12;
     if (sel->installed) {
-        int ix = sx + sw + 12;
         int iw = np_text_measure(L->installed_badge, 15, true) + 32;
-        draw_glass_panel(ix, by - 2, iw, 32, 16,
+        draw_glass_panel(next_x, by - 2, iw, 32, 16,
                          np_rgba(40, 235, 145, 205), np_rgba(16, 155, 95, 210),
                          np_rgba(185, 255, 222, 165), true);
-        np_text_draw(ix + 16, by + 5, L->installed_badge, 15, true, np_rgba(255, 255, 255, 255));
+        np_text_draw(next_x + 16, by + 5, L->installed_badge, 15, true, np_rgba(255, 255, 255, 255));
+        next_x += iw + 12;
+    }
+    if (sel->patch_url[0] && (!sel->installed || sel->update_available)) {
+        char pbadge[48];
+        if (sel->patch_version[0])
+            snprintf(pbadge, sizeof(pbadge), "UPDATE v%s", sel->patch_version);
+        else
+            snprintf(pbadge, sizeof(pbadge), "UPDATE");
+        int pw = np_text_measure(pbadge, 15, true) + 32;
+        draw_glass_panel(next_x, by - 2, pw, 32, 16,
+                         np_rgba(45, 175, 255, 210), np_rgba(20, 105, 210, 220),
+                         np_rgba(185, 232, 255, 175), true);
+        np_text_draw(next_x + 16, by + 5, pbadge, 15, true, np_rgba(255, 255, 255, 255));
     }
 
     draw_shadow_text(hx, by + 44, 1080, sel->title, 50, np_rgba(255, 255, 255, 255));
@@ -859,7 +915,8 @@ static void render_browse_page(void) {
 
         np_text_draw_clipped(gx + 18, gy + 248, card_w - 36, g->title, 21, true, np_rgba(255, 255, 255, 255));
         char meta[96];
-        snprintf(meta, sizeof(meta), "%s  |  %s  |  v%s", g->category, g->size_str, g->version);
+        const char *disp_ver = (g->patch_url[0] && g->patch_version[0]) ? g->patch_version : g->version;
+        snprintf(meta, sizeof(meta), "%s  |  %s  |  v%s", g->category, g->size_str, disp_ver);
         np_text_draw_clipped(gx + 18, gy + 284, card_w - 36, meta, 17, false, np_rgba(182, 202, 230, 240));
     }
 }
@@ -1376,7 +1433,11 @@ static void render_ps5_footer(void) {
         draw_footer_glass_btn(&x, y, "L1/R1", L->btn_switch_tab);
     } else {
         NpGame *sel = active_game();
-        draw_footer_glass_btn(&x, y, "X", (sel && sel->installed) ? L->installed_badge : L->btn_install);
+        const char *x_lbl = L->btn_install;
+        if (sel && sel->installed) {
+            x_lbl = (sel->update_available && sel->patch_url[0]) ? "Update" : L->installed_badge;
+        }
+        draw_footer_glass_btn(&x, y, "X", x_lbl);
         draw_footer_glass_btn(&x, y, "L1/R1", L->btn_switch_tab);
         if (g_app.page == NP_PAGE_BROWSE) {
             draw_footer_glass_btn(&x, y, "L2/R2", L->btn_category);
@@ -1400,9 +1461,36 @@ static void render_detail_modal(const NpGame *g) {
     int title_w = np_text_measure(g->title, 25, true);
     int max_tw = mw - 80;
     int tx = (title_w < max_tw) ? (mx + (mw - title_w) / 2) : (mx + 40);
-    draw_shadow_text(tx, my + 32, max_tw, g->title, 25, np_rgba(255, 255, 255, 255));
+    draw_shadow_text(tx, my + 28, max_tw, g->title, 25, np_rgba(255, 255, 255, 255));
 
-    const char *btns[2] = { L->btn_install, L->btn_download };
+    bool is_patch_only = (g->installed && g->update_available && g->patch_url[0]);
+    if (g->patch_url[0]) {
+        char pinfo[96];
+        if (is_patch_only) {
+            snprintf(pinfo, sizeof(pinfo), "Update v%s%s%s",
+                     g->patch_version[0] ? g->patch_version : "1.01",
+                     g->patch_size[0] ? "  •  " : "",
+                     g->patch_size);
+        } else {
+            snprintf(pinfo, sizeof(pinfo), "Includes Update v%s%s%s",
+                     g->patch_version[0] ? g->patch_version : "1.01",
+                     g->patch_size[0] ? " (" : "",
+                     g->patch_size[0] ? g->patch_size : "");
+            if (g->patch_size[0]) strncat(pinfo, ")", sizeof(pinfo) - strlen(pinfo) - 1);
+        }
+        int piw = np_text_measure(pinfo, 16, false);
+        np_text_draw(mx + (mw - piw) / 2, my + 62, pinfo, 16, false, np_rgba(145, 222, 255, 240));
+    }
+
+    char primary_lbl[48];
+    if (is_patch_only) {
+        if (g->patch_version[0]) snprintf(primary_lbl, sizeof(primary_lbl), "Update v%s", g->patch_version);
+        else snprintf(primary_lbl, sizeof(primary_lbl), "Update");
+    } else {
+        strncpy(primary_lbl, L->btn_install, sizeof(primary_lbl) - 1);
+        primary_lbl[sizeof(primary_lbl) - 1] = '\0';
+    }
+    const char *btns[2] = { primary_lbl, L->btn_download };
     const int bw = 268, bh = 66, gap = 28;
     int start_x = mx + (mw - (bw * 2 + gap)) / 2;
     int by = my + 92;

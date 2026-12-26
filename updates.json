@@ -1,6 +1,6 @@
 {
-  "version": "1.0.0",
-  "eboot_url": "https://github.com/youss17x/nextport-store/releases/latest/download/eboot.bin",
-  "helper_url": "https://github.com/youss17x/nextport-store/releases/latest/download/np_bgft_helper.elf",
-  "notes": "NextPort Store v1.0.0 initial release"
+  "version": "1.0.1",
+  "eboot_url": "https://github.com/youss17x/nextport-store/releases/download/v1.0.1/eboot.bin",
+  "helper_url": "https://github.com/youss17x/nextport-store/releases/download/v1.0.1/np_bgft_helper.elf",
+  "notes": "Native PS5 game updates & patches (Base + Update auto-install even when app is closed, installed version detection, latest version display)."
 }

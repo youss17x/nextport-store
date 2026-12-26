@@ -8,8 +8,11 @@ bool np_net_init(void);
 /* HTTP(S) GET into a malloc'd buffer (caller frees *out_buf). Supports HTTP/1.1, HTTP/2, HTTPS, redirects. */
 bool np_http_get_mem(const char *url, uint8_t **out_buf, size_t *out_len, int *out_status);
 
-/* Send PKG URL + Title + Icon to etaHEN Direct Package Installer (DPI v2 on 12800, fallback v1 on 9090). */
+/* Send PKG URL + Title + Icon to BGFT / helper / etaHEN DPI (auto-queues patch_url too if present). */
 bool np_dpi_install_pkg(const NpGame *game, char *err_buf, size_t err_cap);
+
+/* Send ONLY the game's Update/Patch PKG (patch_url) to BGFT / helper / etaHEN DPI. */
+bool np_dpi_install_patch(const NpGame *game, char *err_buf, size_t err_cap);
 
 /* Start background thread to download .pkg to selected disk and trigger install. */
 bool np_start_pkg_download(NpApp *app, const NpGame *game);
@@ -19,6 +22,9 @@ bool np_install_local_pkg(const char *pkg_path, bool delete_after, char *msg_buf
 
 /* Check if a Title ID is installed on the PS5 (uses dynamic libSceAppInstUtil or /user/app fallback). */
 bool np_check_game_installed(const char *title_id);
+
+/* Refresh g->installed, g->installed_ver (from appmeta/param.json), and g->update_available. */
+void np_refresh_game_install_state(NpGame *g);
 
 /* Load/Save config.json and favorites.json */
 void np_load_config(NpApp *app);

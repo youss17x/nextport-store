@@ -185,7 +185,7 @@ static int load_sysmod_handle(uint16_t id, const char *sprx_path) {
 static int  g_in_sandbox = -1;
 static char g_sandbox_word[64] = {0};
 
-#define NP_BGFT_HELPER_PORT 12810
+#define NP_BGFT_HELPER_PORT 12812
 #define NP_ELFLDR_PORT      9021
 
 static int  g_helper_ready = 0;
@@ -1046,12 +1046,14 @@ static void url_encode_form(const char *src, char *dst, size_t dst_cap) {
     dst[j] = '\0';
 }
 
-bool np_dpi_install_pkg(const NpGame *game, char *err_buf, size_t err_cap) {
-    if (!game || !game->pkg_url[0]) {
+static bool np_dpi_install_url(const char *pkg_url, const char *display_title,
+                               const char *icon_url, char *err_buf, size_t err_cap) {
+    if (!pkg_url || !pkg_url[0]) {
         snprintf(err_buf, err_cap, "Empty PKG URL");
         return false;
     }
-    const char *pkg_url = game->pkg_url;
+    const char *title = (display_title && display_title[0]) ? display_title : "NextPort Game";
+    const char *icon_src = icon_url ? icon_url : "";
 
     char resolved[NP_MAX_URL];
     char cookie[192];
@@ -1108,7 +1110,7 @@ bool np_dpi_install_pkg(const NpGame *game, char *err_buf, size_t err_cap) {
     }
 
     char icon_target[512];
-    strncpy(icon_target, game->icon_url, sizeof(icon_target) - 1);
+    strncpy(icon_target, icon_src, sizeof(icon_target) - 1);
     icon_target[sizeof(icon_target) - 1] = '\0';
     if (has_wkey && strstr(icon_target, NP_WORKER_HOST) != NULL && strstr(icon_target, "k=") == NULL) {
         size_t cur_len = strlen(icon_target);
@@ -1131,13 +1133,13 @@ bool np_dpi_install_pkg(const NpGame *game, char *err_buf, size_t err_cap) {
         meta.ex_uri             = "";
         meta.playgo_scenario_id = "";
         meta.content_id         = "";
-        meta.content_name       = game->title[0] ? game->title : "NextPort Game";
+        meta.content_name       = title;
         meta.icon_url           = icon_target;
         int rc = g_fn_install_by_pkg(&meta, &pkg_info, &g_playgo_info);
         FILE *bf = fopen(NP_DATA_DIR "/bgft.log", "ab");
         if (bf) {
-            fprintf(bf, "install_by_pkg rc=0x%08x uri=%s title=%s\n",
-                    (unsigned)rc, dpi_target, meta.content_name);
+            fprintf(bf, "install_by_pkg rc=0x%08x title=%s\n",
+                    (unsigned)rc, meta.content_name);
             fclose(bf);
         }
         if (rc == 0) {
@@ -1146,16 +1148,14 @@ bool np_dpi_install_pkg(const NpGame *game, char *err_buf, size_t err_cap) {
     }
 
     /* Tier 1.5: NextPort BGFT Helper Payload (auto-deployed via elfldr 127.0.0.1:9021 -> 127.0.0.1:12805) */
-    if (np_bgft_helper_install_url(dpi_target,
-                                   game->title[0] ? game->title : "NextPort Game",
-                                   icon_target, err_buf, err_cap)) {
+    if (np_bgft_helper_install_url(dpi_target, title, icon_target, err_buf, err_cap)) {
         return true;
     }
 
     /* Tier 2: etaHEN DPI v2 (port 12800) with x-www-form-urlencoded url + content_name + icon_url */
     char enc_url[1024], enc_name[384], enc_icon[1024];
     url_encode_form(dpi_target, enc_url, sizeof(enc_url));
-    url_encode_form(game->title[0] ? game->title : "NextPort Game", enc_name, sizeof(enc_name));
+    url_encode_form(title, enc_name, sizeof(enc_name));
     url_encode_form(icon_target, enc_icon, sizeof(enc_icon));
 
     char form_body[2560];
@@ -1183,15 +1183,133 @@ bool np_dpi_install_pkg(const NpGame *game, char *err_buf, size_t err_cap) {
     char v1_req[960];
     int v1len = snprintf(v1_req, sizeof(v1_req),
                          "{\"url\":\"%s\",\"content_name\":\"%s\",\"icon_url\":\"%s\"}\n",
-                         dpi_target,
-                         game->title[0] ? game->title : "NextPort Game",
-                         icon_target);
+                         dpi_target, title, icon_target);
     if (tcp_send_recv(9090, v1_req, (size_t)v1len, resp, sizeof(resp))) {
         if (strstr(resp, "0") || strstr(resp, "ok")) return true;
     }
 
     snprintf(err_buf, err_cap, "Enable etaHEN DPI v2 in Settings, or use Download to /data/pkg");
     return false;
+}
+
+bool np_dpi_install_patch(const NpGame *game, char *err_buf, size_t err_cap) {
+    if (!game || !game->patch_url[0]) {
+        snprintf(err_buf, err_cap, "No update available for this game");
+        return false;
+    }
+    char ptitle[192];
+    if (game->patch_version[0]) {
+        snprintf(ptitle, sizeof(ptitle), "%s (Update v%s)",
+                 game->title[0] ? game->title : "NextPort Game", game->patch_version);
+    } else {
+        snprintf(ptitle, sizeof(ptitle), "%s (Update)",
+                 game->title[0] ? game->title : "NextPort Game");
+    }
+    return np_dpi_install_url(game->patch_url, ptitle, game->icon_url, err_buf, err_cap);
+}
+
+static bool np_read_installed_content_version(const char *title_id, char *out_ver, size_t out_cap);
+static int  np_cmp_ver(const char *a, const char *b);
+
+static void *np_auto_patch_watcher_thread(void *arg) {
+    NpGame *g = (NpGame *)arg;
+    /* Sony BGFT returns 0x80b21401 if a delta patch is submitted while Base PKG is still downloading.
+     * Wait until Base PKG finishes installing (param.json appears & BGFT accepts the patch), up to 30 min. */
+    for (int tries = 0; tries < 450; tries++) {
+        sleep(4);
+        char ver[32] = {0};
+        if (!np_read_installed_content_version(g->id, ver, sizeof(ver))) {
+            continue;
+        }
+        if (g->patch_version[0] && np_cmp_ver(ver, g->patch_version) >= 0) {
+            break; /* Already at or above patch_version */
+        }
+        char perr[128] = {0};
+        if (np_dpi_install_patch(g, perr, sizeof(perr))) {
+            break; /* Patch accepted by BGFT! */
+        }
+    }
+    free(g);
+    return NULL;
+}
+
+static bool np_bgft_helper_watch_patch(const NpGame *game) {
+    if (!game || !game->id[0] || !game->patch_url[0]) return false;
+    if (!np_bgft_helper_ensure_started()) return false;
+
+    char patch_target[512];
+    strncpy(patch_target, game->patch_url, sizeof(patch_target) - 1);
+    patch_target[sizeof(patch_target) - 1] = '\0';
+
+    char icon_target[512];
+    strncpy(icon_target, game->icon_url, sizeof(icon_target) - 1);
+    icon_target[sizeof(icon_target) - 1] = '\0';
+
+    char wkey[64];
+    bool has_wkey = np_decode_worker_key(wkey, sizeof(wkey));
+    if (has_wkey && strstr(patch_target, NP_WORKER_HOST) != NULL && strstr(patch_target, "k=") == NULL) {
+        const char *sep = strchr(patch_target, '?') ? "&k=" : "?k=";
+        if (strlen(patch_target) + strlen(sep) + strlen(wkey) + 1 < sizeof(patch_target)) {
+            strcat(patch_target, sep);
+            strcat(patch_target, wkey);
+        }
+    }
+    if (has_wkey && strstr(icon_target, NP_WORKER_HOST) != NULL && strstr(icon_target, "k=") == NULL) {
+        const char *sep = strchr(icon_target, '?') ? "&k=" : "?k=";
+        if (strlen(icon_target) + strlen(sep) + strlen(wkey) + 1 < sizeof(icon_target)) {
+            strcat(icon_target, sep);
+            strcat(icon_target, wkey);
+        }
+    }
+    np_wipe_buf(wkey, sizeof(wkey));
+
+    char ptitle[192];
+    if (game->patch_version[0]) {
+        snprintf(ptitle, sizeof(ptitle), "%s (Update v%s)",
+                 game->title[0] ? game->title : "NextPort Game", game->patch_version);
+    } else {
+        snprintf(ptitle, sizeof(ptitle), "%s (Update)",
+                 game->title[0] ? game->title : "NextPort Game");
+    }
+
+    char req[1536], resp[96];
+    int rlen = snprintf(req, sizeof(req), "WATCH_PATCH|%s|%s|%s|%s|%s\n",
+                        game->id, game->patch_version, patch_target, ptitle, icon_target);
+    if (rlen <= 0 || (size_t)rlen >= sizeof(req)) return false;
+    if (tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rlen, resp, sizeof(resp))) {
+        return (strncmp(resp, "OK", 2) == 0);
+    }
+    return false;
+}
+
+bool np_dpi_install_pkg(const NpGame *game, char *err_buf, size_t err_cap) {
+    if (!game || !game->pkg_url[0]) {
+        snprintf(err_buf, err_cap, "Empty PKG URL");
+        return false;
+    }
+    if (!np_dpi_install_url(game->pkg_url, game->title, game->icon_url, err_buf, err_cap)) {
+        return false;
+    }
+    /* Sony PS Store style: hand off delta patch watching to the persistent background helper daemon
+     * so the update auto-installs as soon as Base PKG completes — EVEN IF NextPort Store is closed!
+     * Fallback to in-process watcher thread if helper daemon is unavailable. */
+    if (game->patch_url[0]) {
+        if (!np_bgft_helper_watch_patch(game)) {
+            NpGame *copy = (NpGame *)malloc(sizeof(NpGame));
+            if (copy) {
+                memcpy(copy, game, sizeof(NpGame));
+                copy->icon.pixels = NULL;
+                copy->bg.pixels = NULL;
+                pthread_t th;
+                if (pthread_create(&th, NULL, np_auto_patch_watcher_thread, copy) == 0) {
+                    pthread_detach(th);
+                } else {
+                    free(copy);
+                }
+            }
+        }
+    }
+    return true;
 }
 
 typedef struct {
@@ -1736,6 +1854,91 @@ bool np_check_game_installed(const char *title_id) {
     return stat(path, &st) == 0;
 }
 
+static void np_parse_ver3(const char *s, int *v0, int *v1, int *v2) {
+    *v0 = *v1 = *v2 = 0;
+    if (!s) return;
+    while (*s == 'v' || *s == 'V' || *s == ' ') s++;
+    char *end = NULL;
+    *v0 = (int)strtol(s, &end, 10);
+    if (end && *end == '.') {
+        s = end + 1;
+        *v1 = (int)strtol(s, &end, 10);
+        if (end && *end == '.') {
+            s = end + 1;
+            *v2 = (int)strtol(s, NULL, 10);
+        }
+    }
+}
+
+static int np_cmp_ver(const char *a, const char *b) {
+    int a0, a1, a2, b0, b1, b2;
+    np_parse_ver3(a, &a0, &a1, &a2);
+    np_parse_ver3(b, &b0, &b1, &b2);
+    if (a0 != b0) return (a0 < b0) ? -1 : 1;
+    if (a1 != b1) return (a1 < b1) ? -1 : 1;
+    if (a2 != b2) return (a2 < b2) ? -1 : 1;
+    return 0;
+}
+
+static bool np_read_installed_content_version(const char *title_id, char *out_ver, size_t out_cap) {
+    if (!title_id || !title_id[0] || !out_ver || out_cap < 8) return false;
+    out_ver[0] = '\0';
+    const char *fmts[2] = {
+        "/user/appmeta/%s/param.json",
+        "/system_data/priv/appmeta/%s/param.json"
+    };
+    char path[256];
+    char buf[4096];
+    for (int i = 0; i < 2; i++) {
+        snprintf(path, sizeof(path), fmts[i], title_id);
+        FILE *f = fopen(path, "rb");
+        if (!f) continue;
+        size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+        fclose(f);
+        if (n == 0) continue;
+        buf[n] = '\0';
+        if (json_get_str(buf, buf + n, "contentVersion", out_ver, out_cap) && out_ver[0]) {
+            return true;
+        }
+    }
+    /* Fallback: ask unsandboxed helper (eboot.bin cannot read /user/appmeta inside PS5 sandbox) */
+    if (np_bgft_helper_ensure_started()) {
+        char req[64], resp[96];
+        int rlen = snprintf(req, sizeof(req), "VER|%s\n", title_id);
+        if (rlen > 0 && tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rlen, resp, sizeof(resp))) {
+            if (strncmp(resp, "OK ", 3) == 0) {
+                char *v = resp + 3;
+                while (*v == ' ') v++;
+                size_t j = 0;
+                while (v[j] && v[j] != '\r' && v[j] != '\n' && v[j] != ' ' && j + 1 < out_cap) {
+                    out_ver[j] = v[j];
+                    j++;
+                }
+                out_ver[j] = '\0';
+                if (out_ver[0]) return true;
+            }
+        }
+    }
+    return false;
+}
+
+void np_refresh_game_install_state(NpGame *g) {
+    if (!g || !g->id[0]) return;
+    g->installed = np_check_game_installed(g->id);
+    g->installed_ver[0] = '\0';
+    g->update_available = false;
+    if (!g->installed) return;
+
+    if (np_read_installed_content_version(g->id, g->installed_ver, sizeof(g->installed_ver))) {
+        if (g->patch_url[0] && g->patch_version[0]) {
+            g->update_available = (np_cmp_ver(g->installed_ver, g->patch_version) < 0);
+        }
+    } else if (g->patch_url[0]) {
+        /* If param.json is unreadable in sandbox, fall back to offering the patch */
+        g->update_available = true;
+    }
+}
+
 static void parse_catalog_json(NpApp *app, const char *json) {
     if (!json) return;
     const char *end = json + strlen(json);
@@ -1790,13 +1993,16 @@ static void parse_catalog_json(NpApp *app, const char *json) {
         json_get_str(obj_start, obj_end, "description", g->description, sizeof(g->description));
         json_get_str(obj_start, obj_end, "features", g->features, sizeof(g->features));
         json_get_str(obj_start, obj_end, "pkg_url", g->pkg_url, sizeof(g->pkg_url));
+        json_get_str(obj_start, obj_end, "patch_url", g->patch_url, sizeof(g->patch_url));
+        json_get_str(obj_start, obj_end, "patch_version", g->patch_version, sizeof(g->patch_version));
+        json_get_str(obj_start, obj_end, "patch_size", g->patch_size, sizeof(g->patch_size));
         json_get_str(obj_start, obj_end, "icon_url", g->icon_url, sizeof(g->icon_url));
         json_get_str(obj_start, obj_end, "bg_url", g->bg_url, sizeof(g->bg_url));
 
         if (!g->version[0]) strcpy(g->version, "1.0.0");
         if (!g->category[0]) strcpy(g->category, "Action");
         if (g->id[0] && g->title[0]) {
-            g->installed = np_check_game_installed(g->id);
+            np_refresh_game_install_state(g);
             app->game_count++;
         }
     }

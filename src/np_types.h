@@ -19,7 +19,7 @@
 #define NP_CACHE_CATALOG "/data/nextport/catalog_cache.json"
 
 /* Default online URLs (Cloudflare Worker — permanent primary, zero GitHub dependency) */
-#define NP_APP_VERSION          "1.0.0"
+#define NP_APP_VERSION          "1.0.1"
 #define NP_DEFAULT_CATALOG_URL  "https://nextport-dl.a-fzc17.workers.dev/catalog.json"
 #define NP_DEFAULT_BACKUP_URL   ""
 #define NP_UPDATE_MANIFEST_URL  "https://nextport-dl.a-fzc17.workers.dev/updates.json"
@@ -45,9 +45,14 @@ typedef struct {
     char description[NP_MAX_DESC];
     char features[NP_MAX_STR];
     char pkg_url[NP_MAX_URL];
+    char patch_url[NP_MAX_URL];
+    char patch_version[32]; /* e.g. 1.01 */
+    char patch_size[32];    /* e.g. 111 MB */
     char icon_url[NP_MAX_URL];
     char bg_url[NP_MAX_URL];
     bool installed;
+    bool update_available;
+    char installed_ver[32]; /* e.g. 01.001.000 from /user/appmeta/<id>/param.json */
     bool favorite;
     bool icon_loaded;
     bool bg_loaded;
