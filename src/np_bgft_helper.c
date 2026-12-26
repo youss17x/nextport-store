@@ -5,9 +5,12 @@
  * on behalf of NextPort Store's sandboxed eboot.bin.
  */
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <pthread.h>
 #include <ps5/kernel.h>
 #include <signal.h>
@@ -15,13 +18,23 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
-#define NP_HELPER_PORT 12812
-#define NP_HELPER_LOG  "/data/nextport/bgft_helper.log"
+#include <psa/crypto.h>
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/entropy.h>
+#include <mbedtls/platform_time.h>
+#include <mbedtls/ssl.h>
+
+#define NP_HELPER_PORT       12824
+#define NP_HELPER_PROXY_PORT 12825
+#define NP_PROXY_SLOTS       8
+#define NP_HELPER_LOG        "/data/nextport/bgft_helper.log"
 
 typedef struct {
     char content_id[0x30];
@@ -113,6 +126,452 @@ static int load_appinst(void) {
 }
 
 static pthread_mutex_t g_bgft_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* --- Persistent 8-slot mbedTLS 3.6.7 HTTP/1.1 Range Proxy (127.0.0.1:12825) --- */
+int mbedtls_hardware_poll(void *data, unsigned char *output, size_t len, size_t *olen) {
+    (void)data;
+    arc4random_buf(output, len);
+    if (olen) *olen = len;
+    return 0;
+}
+
+struct tm *mbedtls_platform_gmtime_r(const mbedtls_time_t *tt, struct tm *tm_buf) {
+    time_t t = (time_t)(*tt);
+    return gmtime_r(&t, tm_buf);
+}
+
+static mbedtls_entropy_context  g_entropy;
+static mbedtls_ctr_drbg_context g_drbg;
+static mbedtls_ssl_config       g_ssl_conf;
+static pthread_mutex_t          g_rng_lock = PTHREAD_MUTEX_INITIALIZER;
+static int                      g_proxy_ready = 0;
+
+static int locked_rng(void *ctx, unsigned char *out, size_t len) {
+    pthread_mutex_lock(&g_rng_lock);
+    int rc = mbedtls_ctr_drbg_random(ctx, out, len);
+    pthread_mutex_unlock(&g_rng_lock);
+    return rc;
+}
+
+static int tls_bio_send(void *ctx, const unsigned char *buf, size_t len) {
+    int fd = *(int *)ctx;
+    ssize_t n = send(fd, buf, len, 0);
+    if (n < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+            return MBEDTLS_ERR_SSL_WANT_WRITE;
+        return -1;
+    }
+    return (int)n;
+}
+
+static int tls_bio_recv(void *ctx, unsigned char *buf, size_t len) {
+    int fd = *(int *)ctx;
+    ssize_t n = recv(fd, buf, len, 0);
+    if (n < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+            return MBEDTLS_ERR_SSL_WANT_READ;
+        return -1;
+    }
+    if (n == 0) return MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY;
+    return (int)n;
+}
+
+typedef struct {
+    char     cdn_url[2048];
+    uint64_t total_size;
+} ProxySlot;
+
+static ProxySlot       g_proxy_slots[NP_PROXY_SLOTS];
+static int             g_proxy_next = 0;
+static pthread_mutex_t g_proxy_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int parse_https_url(const char *url, char *host, size_t hcap, int *port, const char **path_out) {
+    const char *p = url;
+    int def_port = 443;
+    if (strncmp(p, "https://", 8) == 0) { p += 8; def_port = 443; }
+    else if (strncmp(p, "http://", 7) == 0) { p += 7; def_port = 80; }
+    else return -1;
+
+    const char *slash = strchr(p, '/');
+    const char *host_end = slash ? slash : (p + strlen(p));
+    const char *colon = memchr(p, ':', (size_t)(host_end - p));
+    size_t hlen = colon ? (size_t)(colon - p) : (size_t)(host_end - p);
+    if (hlen == 0 || hlen >= hcap) return -1;
+    memcpy(host, p, hlen);
+    host[hlen] = '\0';
+    *port = colon ? atoi(colon + 1) : def_port;
+    *path_out = slash ? slash : "/";
+    return 0;
+}
+
+static int connect_tcp(const char *host, int port) {
+    char port_s[16];
+    snprintf(port_s, sizeof(port_s), "%d", port);
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, port_s, &hints, &res) != 0 || !res) return -1;
+
+    int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (fd < 0) { freeaddrinfo(res); return -1; }
+
+    struct timeval tv = { 25, 0 };
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    int one = 1;
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    int rcvbuf = 512 * 1024;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+
+    if (connect(fd, res->ai_addr, res->ai_addrlen) < 0) {
+        close(fd);
+        freeaddrinfo(res);
+        return -1;
+    }
+    freeaddrinfo(res);
+    return fd;
+}
+
+static int send_all_fd(int fd, const void *buf, size_t len) {
+    const uint8_t *p = (const uint8_t *)buf;
+    size_t off = 0;
+    while (off < len) {
+        ssize_t s = send(fd, p + off, len - off, 0);
+        if (s <= 0) return -1;
+        off += (size_t)s;
+    }
+    return 0;
+}
+
+static void *proxy_client_thread(void *arg) {
+    int csock = (int)(intptr_t)arg;
+    struct timeval tv = { 30, 0 };
+    (void)setsockopt(csock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(csock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    char req_buf[2048];
+    ssize_t rlen = recv(csock, req_buf, sizeof(req_buf) - 1, 0);
+    if (rlen <= 0) { close(csock); return NULL; }
+    req_buf[rlen] = '\0';
+
+    int is_head = (strncmp(req_buf, "HEAD ", 5) == 0);
+    int slot = 0;
+    const char *pkgp = strstr(req_buf, "/pkg/");
+    if (pkgp) {
+        slot = atoi(pkgp + 5);
+        if (slot < 0 || slot >= NP_PROXY_SLOTS) slot = 0;
+    }
+
+    char *cdn_url = (char *)malloc(2048);
+    if (!cdn_url) { close(csock); return NULL; }
+    uint64_t total_size = 0;
+    pthread_mutex_lock(&g_proxy_lock);
+    strncpy(cdn_url, g_proxy_slots[slot].cdn_url, 2047);
+    cdn_url[2047] = '\0';
+    total_size = g_proxy_slots[slot].total_size;
+    pthread_mutex_unlock(&g_proxy_lock);
+
+    if (!cdn_url[0]) {
+        const char *nf = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        (void)send_all_fd(csock, nf, strlen(nf));
+        free(cdn_url);
+        close(csock);
+        return NULL;
+    }
+
+    char range_hdr[128] = {0};
+    const char *rp = req_buf;
+    while (*rp) {
+        if (strncasecmp(rp, "Range:", 6) == 0) {
+            rp += 6;
+            while (*rp == ' ' || *rp == '\t') rp++;
+            size_t i = 0;
+            while (*rp && *rp != '\r' && *rp != '\n' && i + 1 < sizeof(range_hdr)) {
+                range_hdr[i++] = *rp++;
+            }
+            range_hdr[i] = '\0';
+            break;
+        }
+        while (*rp && *rp != '\n') rp++;
+        if (*rp == '\n') rp++;
+    }
+
+    if (is_head) {
+        char resp[512];
+        int n = snprintf(resp, sizeof(resp),
+                         "HTTP/1.1 200 OK\r\n"
+                         "Content-Type: application/octet-stream\r\n"
+                         "Accept-Ranges: bytes\r\n"
+                         "Content-Length: %llu\r\n"
+                         "Connection: close\r\n\r\n",
+                         (unsigned long long)total_size);
+        (void)send_all_fd(csock, resp, (size_t)n);
+        free(cdn_url);
+        close(csock);
+        return NULL;
+    }
+
+    uint64_t r_start = 0;
+    uint64_t r_end = (total_size > 0) ? (total_size - 1) : 0;
+    int has_range = 0;
+    if (range_hdr[0] && strncmp(range_hdr, "bytes=", 6) == 0) {
+        has_range = 1;
+        const char *p = range_hdr + 6;
+        r_start = strtoull(p, NULL, 10);
+        const char *dash = strchr(p, '-');
+        if (dash && dash[1] && isdigit((unsigned char)dash[1])) {
+            r_end = strtoull(dash + 1, NULL, 10);
+        }
+        if (total_size > 0 && r_end >= total_size) r_end = total_size - 1;
+    }
+    uint64_t content_len = (total_size > 0 && r_end >= r_start) ? ((r_end - r_start) + 1) : total_size;
+
+    char host[256];
+    int port = 443;
+    const char *path = "/";
+    if (parse_https_url(cdn_url, host, sizeof(host), &port, &path) != 0) {
+        log_line("PROXY_ERR bad_url");
+        free(cdn_url);
+        close(csock);
+        return NULL;
+    }
+
+    int ufd = connect_tcp(host, port);
+    if (ufd < 0) {
+        log_line("PROXY_ERR tcp_connect");
+        free(cdn_url);
+        close(csock);
+        return NULL;
+    }
+
+    mbedtls_ssl_context ssl;
+    mbedtls_ssl_init(&ssl);
+    if (mbedtls_ssl_setup(&ssl, &g_ssl_conf) != 0 ||
+        mbedtls_ssl_set_hostname(&ssl, host) != 0) {
+        mbedtls_ssl_free(&ssl);
+        close(ufd);
+        free(cdn_url);
+        close(csock);
+        return NULL;
+    }
+    mbedtls_ssl_set_bio(&ssl, &ufd, tls_bio_send, tls_bio_recv, NULL);
+
+    int hs_rc = 0;
+    while ((hs_rc = mbedtls_ssl_handshake(&ssl)) != 0) {
+        if (hs_rc != MBEDTLS_ERR_SSL_WANT_READ && hs_rc != MBEDTLS_ERR_SSL_WANT_WRITE) {
+            char eb[96];
+            snprintf(eb, sizeof(eb), "PROXY_ERR tls_hs=-0x%04x", (unsigned)(-hs_rc));
+            log_line(eb);
+            mbedtls_ssl_free(&ssl);
+            close(ufd);
+            free(cdn_url);
+            close(csock);
+            return NULL;
+        }
+    }
+
+    char *up_req = (char *)malloc(3072);
+    if (!up_req) {
+        mbedtls_ssl_free(&ssl);
+        close(ufd);
+        free(cdn_url);
+        close(csock);
+        return NULL;
+    }
+    int ulen;
+    if (has_range) {
+        ulen = snprintf(up_req, 3072,
+                        "GET %s HTTP/1.1\r\n"
+                        "Host: %s\r\n"
+                        "User-Agent: NextPortStore/1.0\r\n"
+                        "Range: %s\r\n"
+                        "Connection: close\r\n\r\n",
+                        path, host, range_hdr);
+    } else {
+        ulen = snprintf(up_req, 3072,
+                        "GET %s HTTP/1.1\r\n"
+                        "Host: %s\r\n"
+                        "User-Agent: NextPortStore/1.0\r\n"
+                        "Connection: close\r\n\r\n",
+                        path, host);
+    }
+    free(cdn_url);
+
+    int woff = 0;
+    while (woff < ulen) {
+        int wn = mbedtls_ssl_write(&ssl, (const unsigned char *)up_req + woff, (size_t)(ulen - woff));
+        if (wn == MBEDTLS_ERR_SSL_WANT_READ || wn == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+        if (wn <= 0) { woff = -1; break; }
+        woff += wn;
+    }
+    free(up_req);
+    if (woff < 0) {
+        mbedtls_ssl_free(&ssl);
+        close(ufd);
+        close(csock);
+        return NULL;
+    }
+
+    /* Read upstream HTTP response headers until \r\n\r\n */
+    size_t bsz = 64 * 1024;
+    uint8_t *buf = (uint8_t *)malloc(bsz);
+    if (!buf) {
+        mbedtls_ssl_free(&ssl);
+        close(ufd);
+        close(csock);
+        return NULL;
+    }
+
+    size_t hgot = 0;
+    char *hdr_end = NULL;
+    while (hgot + 1 < 8192) {
+        int rn = mbedtls_ssl_read(&ssl, buf + hgot, 8192 - 1 - hgot);
+        if (rn == MBEDTLS_ERR_SSL_WANT_READ || rn == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+        if (rn <= 0) break;
+        hgot += (size_t)rn;
+        buf[hgot] = '\0';
+        hdr_end = strstr((char *)buf, "\r\n\r\n");
+        if (hdr_end) break;
+    }
+
+    int status = 0;
+    if (hdr_end) {
+        const char *sp = strchr((char *)buf, ' ');
+        if (sp) status = atoi(sp + 1);
+    }
+    if (!hdr_end || status < 200 || status >= 300) {
+        char eb[96];
+        snprintf(eb, sizeof(eb), "PROXY_ERR up_status=%d hgot=%zu", status, hgot);
+        log_line(eb);
+        free(buf);
+        mbedtls_ssl_free(&ssl);
+        close(ufd);
+        close(csock);
+        return NULL;
+    }
+
+    int sndbuf = 1024 * 1024;
+    (void)setsockopt(csock, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+
+    char out_hdr[512];
+    int ohlen;
+    if (has_range && total_size > 0) {
+        ohlen = snprintf(out_hdr, sizeof(out_hdr),
+                         "HTTP/1.1 206 Partial Content\r\n"
+                         "Content-Type: application/octet-stream\r\n"
+                         "Accept-Ranges: bytes\r\n"
+                         "Content-Range: bytes %llu-%llu/%llu\r\n"
+                         "Content-Length: %llu\r\n"
+                         "Connection: close\r\n\r\n",
+                         (unsigned long long)r_start, (unsigned long long)r_end,
+                         (unsigned long long)total_size, (unsigned long long)content_len);
+    } else {
+        ohlen = snprintf(out_hdr, sizeof(out_hdr),
+                         "HTTP/1.1 200 OK\r\n"
+                         "Content-Type: application/octet-stream\r\n"
+                         "Accept-Ranges: bytes\r\n"
+                         "Content-Length: %llu\r\n"
+                         "Connection: close\r\n\r\n",
+                         (unsigned long long)total_size);
+    }
+
+    int broken = (send_all_fd(csock, out_hdr, (size_t)ohlen) != 0);
+    if (!broken) {
+        size_t body_off = (size_t)((hdr_end + 4) - (char *)buf);
+        if (hgot > body_off) {
+            if (send_all_fd(csock, buf + body_off, hgot - body_off) != 0) broken = 1;
+        }
+    }
+    while (!broken) {
+        int rn = mbedtls_ssl_read(&ssl, buf, bsz);
+        if (rn == MBEDTLS_ERR_SSL_WANT_READ || rn == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+        if (rn <= 0) break;
+        if (send_all_fd(csock, buf, (size_t)rn) != 0) { broken = 1; break; }
+    }
+
+    free(buf);
+    mbedtls_ssl_free(&ssl);
+    close(ufd);
+    close(csock);
+    return NULL;
+}
+
+static void *proxy_server_thread(void *arg) {
+    int lsock = (int)(intptr_t)arg;
+    for (;;) {
+        struct sockaddr_in cli;
+        socklen_t clen = sizeof(cli);
+        int csock = accept(lsock, (struct sockaddr *)&cli, &clen);
+        if (csock < 0) {
+            if (errno == EINTR) continue;
+            usleep(50000);
+            continue;
+        }
+        pthread_t th;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        pthread_attr_setstacksize(&attr, 256 * 1024);
+        int rc = pthread_create(&th, &attr, proxy_client_thread, (void *)(intptr_t)csock);
+        pthread_attr_destroy(&attr);
+        if (rc != 0) {
+            close(csock);
+        }
+    }
+    return NULL;
+}
+
+static void init_http_proxy(void) {
+    char lbuf[160];
+    (void)psa_crypto_init();
+    mbedtls_entropy_init(&g_entropy);
+    mbedtls_ctr_drbg_init(&g_drbg);
+    mbedtls_ssl_config_init(&g_ssl_conf);
+
+    const char *pers = "nextport_helper_tls";
+    int rc = mbedtls_ctr_drbg_seed(&g_drbg, mbedtls_entropy_func, &g_entropy,
+                                   (const unsigned char *)pers, strlen(pers));
+    if (rc != 0) {
+        snprintf(lbuf, sizeof(lbuf), "PROXY_TLS seed_err=-0x%04x", (unsigned)(-rc));
+        log_line(lbuf);
+        return;
+    }
+    rc = mbedtls_ssl_config_defaults(&g_ssl_conf, MBEDTLS_SSL_IS_CLIENT,
+                                     MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
+    if (rc != 0) {
+        snprintf(lbuf, sizeof(lbuf), "PROXY_TLS conf_err=-0x%04x", (unsigned)(-rc));
+        log_line(lbuf);
+        return;
+    }
+    mbedtls_ssl_conf_authmode(&g_ssl_conf, MBEDTLS_SSL_VERIFY_NONE);
+    mbedtls_ssl_conf_rng(&g_ssl_conf, locked_rng, &g_drbg);
+
+    int psock = socket(AF_INET, SOCK_STREAM, 0);
+    if (psock < 0) return;
+    int yes = 1;
+    (void)setsockopt(psock, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    struct sockaddr_in paddr;
+    memset(&paddr, 0, sizeof(paddr));
+    paddr.sin_family = AF_INET;
+    paddr.sin_port = htons(NP_HELPER_PROXY_PORT);
+    paddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(psock, (struct sockaddr *)&paddr, sizeof(paddr)) < 0 || listen(psock, 16) < 0) {
+        close(psock);
+        log_line("PROXY_BIND fail");
+        return;
+    }
+
+    pthread_t th;
+    if (pthread_create(&th, NULL, proxy_server_thread, (void *)(intptr_t)psock) == 0) {
+        pthread_detach(th);
+        g_proxy_ready = 1;
+        snprintf(lbuf, sizeof(lbuf), "PROXY_MBEDTLS_READY 127.0.0.1:%d", NP_HELPER_PROXY_PORT);
+        log_line(lbuf);
+    } else {
+        close(psock);
+    }
+}
 
 static int helper_read_ver(const char *tid, char *out, size_t cap) {
     const char *fmts[2] = {
@@ -358,6 +817,37 @@ static void handle_client(int cfd) {
         return;
     }
 
+    if (strncmp(buf, "PROXY_ADD|", 10) == 0) {
+        if (!g_proxy_ready) {
+            send_reply(cfd, "ERR NO_PROXY\n");
+            return;
+        }
+        char *p = buf + 10;
+        char *sep = strchr(p, '|');
+        if (!sep || !sep[1]) {
+            send_reply(cfd, "ERR BAD_ARGS\n");
+            return;
+        }
+        *sep = '\0';
+        uint64_t sz = strtoull(p, NULL, 10);
+        const char *cdn = sep + 1;
+        pthread_mutex_lock(&g_proxy_lock);
+        int slot = g_proxy_next % NP_PROXY_SLOTS;
+        g_proxy_next++;
+        strncpy(g_proxy_slots[slot].cdn_url, cdn, sizeof(g_proxy_slots[slot].cdn_url) - 1);
+        g_proxy_slots[slot].cdn_url[sizeof(g_proxy_slots[slot].cdn_url) - 1] = '\0';
+        g_proxy_slots[slot].total_size = sz;
+        pthread_mutex_unlock(&g_proxy_lock);
+
+        char lbuf[128];
+        snprintf(lbuf, sizeof(lbuf), "PROXY_ADD slot=%d size=%llu", slot, (unsigned long long)sz);
+        log_line(lbuf);
+        char rbuf[128];
+        snprintf(rbuf, sizeof(rbuf), "OK http://127.0.0.1:%d/pkg/%d.pkg\n", NP_HELPER_PROXY_PORT, slot);
+        send_reply(cfd, rbuf);
+        return;
+    }
+
     if (strncmp(buf, "VER|", 4) == 0) {
         const char *tid = buf + 4;
         char ver[32];
@@ -465,6 +955,7 @@ int main(void) {
     }
 
     (void)load_appinst();
+    init_http_proxy();
     snprintf(sbuf, sizeof(sbuf), "LISTEN 127.0.0.1:%d READY", NP_HELPER_PORT);
     log_line(sbuf);
 

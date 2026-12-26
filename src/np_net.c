@@ -185,7 +185,7 @@ static int load_sysmod_handle(uint16_t id, const char *sprx_path) {
 static int  g_in_sandbox = -1;
 static char g_sandbox_word[64] = {0};
 
-#define NP_BGFT_HELPER_PORT 12812
+#define NP_BGFT_HELPER_PORT 12824
 #define NP_ELFLDR_PORT      9021
 
 static int  g_helper_ready = 0;
@@ -843,6 +843,17 @@ static bool probe_range_support(const char *url, const char *cookie, uint64_t *o
  * ========================================================================= */
 #define NP_PROXY_PORT 18080
 
+#define NP_LOCAL_PROXY_SLOTS 8
+typedef struct {
+    char     cdn_url[2048];
+    char     cookie[192];
+    uint64_t total_size;
+} NpProxySlot;
+
+static NpProxySlot     g_proxy_slots[NP_LOCAL_PROXY_SLOTS];
+static int             g_proxy_slot_next = 0;
+static pthread_mutex_t g_proxy_slot_lock = PTHREAD_MUTEX_INITIALIZER;
+
 static char g_proxy_cdn_url[2048];
 static char g_proxy_cookie[192];
 static uint64_t g_proxy_total_size = 0;
@@ -870,6 +881,28 @@ static void *proxy_client_main(void *arg) {
     req_buf[rlen] = '\0';
 
     bool is_head = (strncmp(req_buf, "HEAD ", 5) == 0);
+    char slot_cdn[2048];
+    char slot_cookie[192];
+    uint64_t slot_total = 0;
+    const char *pkgp = strstr(req_buf, "/pkg/");
+    if (pkgp) {
+        int s = atoi(pkgp + 5);
+        if (s < 0 || s >= NP_LOCAL_PROXY_SLOTS) s = 0;
+        pthread_mutex_lock(&g_proxy_slot_lock);
+        strncpy(slot_cdn, g_proxy_slots[s].cdn_url, sizeof(slot_cdn) - 1);
+        slot_cdn[sizeof(slot_cdn) - 1] = '\0';
+        strncpy(slot_cookie, g_proxy_slots[s].cookie, sizeof(slot_cookie) - 1);
+        slot_cookie[sizeof(slot_cookie) - 1] = '\0';
+        slot_total = g_proxy_slots[s].total_size;
+        pthread_mutex_unlock(&g_proxy_slot_lock);
+    } else {
+        strncpy(slot_cdn, g_proxy_cdn_url, sizeof(slot_cdn) - 1);
+        slot_cdn[sizeof(slot_cdn) - 1] = '\0';
+        strncpy(slot_cookie, g_proxy_cookie, sizeof(slot_cookie) - 1);
+        slot_cookie[sizeof(slot_cookie) - 1] = '\0';
+        slot_total = g_proxy_total_size;
+    }
+
     char range_hdr[128] = {0};
     const char *rp = req_buf;
     while (*rp) {
@@ -888,7 +921,7 @@ static void *proxy_client_main(void *arg) {
     }
 
     uint64_t r_start = 0;
-    uint64_t r_end = (g_proxy_total_size > 0) ? (g_proxy_total_size - 1) : 0;
+    uint64_t r_end = (slot_total > 0) ? (slot_total - 1) : 0;
     bool has_range = false;
     if (range_hdr[0] && strncmp(range_hdr, "bytes=", 6) == 0) {
         has_range = true;
@@ -898,10 +931,10 @@ static void *proxy_client_main(void *arg) {
         if (dash && dash[1] && isdigit((unsigned char)dash[1])) {
             r_end = strtoull(dash + 1, NULL, 10);
         }
-        if (g_proxy_total_size > 0 && r_end >= g_proxy_total_size) r_end = g_proxy_total_size - 1;
+        if (slot_total > 0 && r_end >= slot_total) r_end = slot_total - 1;
     }
 
-    uint64_t content_len = (g_proxy_total_size > 0 && r_end >= r_start) ? ((r_end - r_start) + 1) : g_proxy_total_size;
+    uint64_t content_len = (slot_total > 0 && r_end >= r_start) ? ((r_end - r_start) + 1) : slot_total;
 
     if (is_head) {
         char resp[512];
@@ -911,7 +944,7 @@ static void *proxy_client_main(void *arg) {
                          "Accept-Ranges: bytes\r\n"
                          "Content-Length: %llu\r\n"
                          "Connection: close\r\n\r\n",
-                         (unsigned long long)g_proxy_total_size);
+                         (unsigned long long)slot_total);
         (void)send(csock, resp, (size_t)n, 0);
         close(csock);
         return NULL;
@@ -921,17 +954,17 @@ static void *proxy_client_main(void *arg) {
     int sndbuf = 1024 * 1024;
     (void)setsockopt(csock, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
 
-    int tmpl = p_http2_create_tmpl(g_http_ctx, "Mozilla/5.0 (PlayStation 5) NextPortStore/1.0", 2, 1);
-    if (tmpl < 0) tmpl = p_http2_create_tmpl(g_http_ctx, "Mozilla/5.0 (PlayStation 5) NextPortStore/1.0", 3, 1);
+    int tmpl = p_http2_create_tmpl(g_http_ctx, "Mozilla/5.0 (PlayStation 5) NextPortStore/1.0", 3, 1);
+    if (tmpl < 0) tmpl = p_http2_create_tmpl(g_http_ctx, "Mozilla/5.0 (PlayStation 5) NextPortStore/1.0", 2, 1);
     if (tmpl < 0) { close(csock); return NULL; }
     (void)p_http2_set_redirect(tmpl, 1);
     (void)p_http2_set_conn_to(tmpl, 15000000u);
     (void)p_http2_set_recv_to(tmpl, 30000000u);
 
-    int hreq = p_http2_create_req(tmpl, "GET", g_proxy_cdn_url, 0);
+    int hreq = p_http2_create_req(tmpl, "GET", slot_cdn, 0);
     if (hreq < 0) { sceHttp2DeleteTemplate(tmpl); close(csock); return NULL; }
     if (has_range) (void)p_http2_add_hdr(hreq, "Range", range_hdr, 0);
-    if (g_proxy_cookie[0]) (void)p_http2_add_hdr(hreq, "Cookie", g_proxy_cookie, 0);
+    if (slot_cookie[0]) (void)p_http2_add_hdr(hreq, "Cookie", slot_cookie, 0);
 
     if (p_http2_send_req(hreq, NULL, 0) < 0) {
         p_http2_del_req(hreq); sceHttp2DeleteTemplate(tmpl); close(csock); return NULL;
@@ -945,7 +978,7 @@ static void *proxy_client_main(void *arg) {
 
     char hdr[512];
     int hlen;
-    if (has_range && g_proxy_total_size > 0) {
+    if (has_range && slot_total > 0) {
         hlen = snprintf(hdr, sizeof(hdr),
                         "HTTP/1.1 206 Partial Content\r\n"
                         "Content-Type: application/octet-stream\r\n"
@@ -954,7 +987,7 @@ static void *proxy_client_main(void *arg) {
                         "Content-Length: %llu\r\n"
                         "Connection: close\r\n\r\n",
                         (unsigned long long)r_start, (unsigned long long)r_end,
-                        (unsigned long long)g_proxy_total_size, (unsigned long long)content_len);
+                        (unsigned long long)slot_total, (unsigned long long)content_len);
     } else {
         hlen = snprintf(hdr, sizeof(hdr),
                         "HTTP/1.1 200 OK\r\n"
@@ -1046,6 +1079,63 @@ static void url_encode_form(const char *src, char *dst, size_t dst_cap) {
     dst[j] = '\0';
 }
 
+/* 1-request Cloudflare Worker CDN resolver + persistent mbedTLS helper Range proxy:
+ * Fetches signed HF CDN URL in ONE Worker request (?resolve=1), registers it in
+ * np_bgft_helper.elf's persistent mbedTLS 3.6.7 Range proxy (127.0.0.1:12825), and returns
+ * the local proxy URL so PS5 BGFT streams directly from AWS/HF CDN even if app is closed! */
+static bool np_try_worker_local_proxy(const char *pkg_url, char *out_local_url, size_t out_cap) {
+    if (!pkg_url || !strstr(pkg_url, NP_WORKER_HOST)) return false;
+    if (!np_bgft_helper_ensure_started()) return false;
+
+    char res_url[600];
+    snprintf(res_url, sizeof(res_url), "%s%sresolve=1",
+             pkg_url, strchr(pkg_url, '?') ? "&" : "?");
+
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    int status = 0;
+    if (!np_http_get_mem(res_url, &buf, &len, &status) || !buf || status != 200 || len < 20) {
+        free(buf);
+        return false;
+    }
+
+    char *cdn_url = (char *)malloc(2048);
+    if (!cdn_url) { free(buf); return false; }
+    cdn_url[0] = '\0';
+    bool has_cdn = json_get_str((const char *)buf, (const char *)buf + len, "cdn_url", cdn_url, 2048);
+    uint64_t sz = json_get_u64((const char *)buf, (const char *)buf + len, "size");
+    free(buf);
+
+    if (!has_cdn || !cdn_url[0] || sz == 0) {
+        free(cdn_url);
+        return false;
+    }
+
+    char *req = (char *)malloc(2304);
+    if (!req) { free(cdn_url); return false; }
+    int rlen = snprintf(req, 2304, "PROXY_ADD|%llu|%s\n", (unsigned long long)sz, cdn_url);
+    free(cdn_url);
+
+    bool ok = false;
+    if (rlen > 0 && rlen < 2304) {
+        char resp[160];
+        if (tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rlen, resp, sizeof(resp)) &&
+            strncmp(resp, "OK ", 3) == 0) {
+            const char *u = resp + 3;
+            while (*u == ' ') u++;
+            size_t j = 0;
+            while (u[j] && u[j] != '\r' && u[j] != '\n' && u[j] != ' ' && j + 1 < out_cap) {
+                out_local_url[j] = u[j];
+                j++;
+            }
+            out_local_url[j] = '\0';
+            if (strncmp(out_local_url, "http://127.0.0.1:", 17) == 0) ok = true;
+        }
+    }
+    free(req);
+    return ok;
+}
+
 static bool np_dpi_install_url(const char *pkg_url, const char *display_title,
                                const char *icon_url, char *err_buf, size_t err_cap) {
     if (!pkg_url || !pkg_url[0]) {
@@ -1055,44 +1145,48 @@ static bool np_dpi_install_url(const char *pkg_url, const char *display_title,
     const char *title = (display_title && display_title[0]) ? display_title : "NextPort Game";
     const char *icon_src = icon_url ? icon_url : "";
 
-    char resolved[NP_MAX_URL];
-    char cookie[192];
-    if (!np_resolve_pkg_url(pkg_url, resolved, sizeof(resolved), cookie, sizeof(cookie))) {
-        snprintf(err_buf, err_cap, "Could not resolve host link - try Download to /data/pkg");
-        return false;
-    }
-
-    /* Fast-path: direct short CDN URLs (e.g. Cloudflare Workers / R2 / direct .pkg hosts)
-     * do NOT redirect, so skip the extra TLS round-trip for instant BGFT queueing! */
     char dpi_target[512];
-    bool known_direct = (!cookie[0] && strlen(resolved) < 480 &&
-                         !strstr(resolved, "huggingface.co") &&
-                         !strstr(resolved, "github.com") &&
-                         !strstr(resolved, "gofile.io"));
-    if (known_direct) {
-        strncpy(dpi_target, resolved, sizeof(dpi_target) - 1);
-        dpi_target[sizeof(dpi_target) - 1] = '\0';
+    if (np_try_worker_local_proxy(pkg_url, dpi_target, sizeof(dpi_target))) {
+        /* Resolved via 1 Cloudflare Worker call -> streaming directly from HF CDN through helper proxy! */
     } else {
-        char cdn_url[2048];
-        resolve_redirect_once(resolved, cookie, cdn_url, sizeof(cdn_url));
+        char resolved[NP_MAX_URL];
+        char cookie[192];
+        if (!np_resolve_pkg_url(pkg_url, resolved, sizeof(resolved), cookie, sizeof(cookie))) {
+            snprintf(err_buf, err_cap, "Could not resolve host link - try Download to /data/pkg");
+            return false;
+        }
 
-        bool is_direct_short = (!cookie[0] && strlen(cdn_url) < 480 && strcmp(cdn_url, resolved) == 0);
-        if (is_direct_short) {
-            strncpy(dpi_target, cdn_url, sizeof(dpi_target) - 1);
+        /* Fast-path: direct short CDN URLs (e.g. Cloudflare Workers / R2 / direct .pkg hosts)
+         * do NOT redirect, so skip the extra TLS round-trip for instant BGFT queueing! */
+        bool known_direct = (!cookie[0] && strlen(resolved) < 480 &&
+                             !strstr(resolved, "huggingface.co") &&
+                             !strstr(resolved, "github.com") &&
+                             !strstr(resolved, "gofile.io"));
+        if (known_direct) {
+            strncpy(dpi_target, resolved, sizeof(dpi_target) - 1);
             dpi_target[sizeof(dpi_target) - 1] = '\0';
         } else {
-            uint64_t total_sz = 0;
-            (void)probe_range_support(cdn_url, cookie, &total_sz);
-            if (ensure_proxy_started() && total_sz > 0) {
-                strncpy(g_proxy_cdn_url, cdn_url, sizeof(g_proxy_cdn_url) - 1);
-                g_proxy_cdn_url[sizeof(g_proxy_cdn_url) - 1] = '\0';
-                strncpy(g_proxy_cookie, cookie, sizeof(g_proxy_cookie) - 1);
-                g_proxy_cookie[sizeof(g_proxy_cookie) - 1] = '\0';
-                g_proxy_total_size = total_sz;
-                snprintf(dpi_target, sizeof(dpi_target), "http://127.0.0.1:%d/nextport.pkg", NP_PROXY_PORT);
-            } else {
-                strncpy(dpi_target, resolved, sizeof(dpi_target) - 1);
+            char cdn_url[2048];
+            resolve_redirect_once(resolved, cookie, cdn_url, sizeof(cdn_url));
+
+            bool is_direct_short = (!cookie[0] && strlen(cdn_url) < 480 && strcmp(cdn_url, resolved) == 0);
+            if (is_direct_short) {
+                strncpy(dpi_target, cdn_url, sizeof(dpi_target) - 1);
                 dpi_target[sizeof(dpi_target) - 1] = '\0';
+            } else {
+                uint64_t total_sz = 0;
+                (void)probe_range_support(cdn_url, cookie, &total_sz);
+                if (ensure_proxy_started() && total_sz > 0) {
+                    strncpy(g_proxy_cdn_url, cdn_url, sizeof(g_proxy_cdn_url) - 1);
+                    g_proxy_cdn_url[sizeof(g_proxy_cdn_url) - 1] = '\0';
+                    strncpy(g_proxy_cookie, cookie, sizeof(g_proxy_cookie) - 1);
+                    g_proxy_cookie[sizeof(g_proxy_cookie) - 1] = '\0';
+                    g_proxy_total_size = total_sz;
+                    snprintf(dpi_target, sizeof(dpi_target), "http://127.0.0.1:%d/nextport.pkg", NP_PROXY_PORT);
+                } else {
+                    strncpy(dpi_target, resolved, sizeof(dpi_target) - 1);
+                    dpi_target[sizeof(dpi_target) - 1] = '\0';
+                }
             }
         }
     }
@@ -1237,6 +1331,7 @@ static bool np_bgft_helper_watch_patch(const NpGame *game) {
     if (!game || !game->id[0] || !game->patch_url[0]) return false;
     if (!np_bgft_helper_ensure_started()) return false;
 
+    /* Keep direct Worker URL for background WATCH_PATCH so small delta updates work even if app is closed */
     char patch_target[512];
     strncpy(patch_target, game->patch_url, sizeof(patch_target) - 1);
     patch_target[sizeof(patch_target) - 1] = '\0';

@@ -19,7 +19,7 @@
 #define NP_CACHE_CATALOG "/data/nextport/catalog_cache.json"
 
 /* Default online URLs (Cloudflare Worker — permanent primary, zero GitHub dependency) */
-#define NP_APP_VERSION          "1.0.1"
+#define NP_APP_VERSION          "1.0.2"
 #define NP_DEFAULT_CATALOG_URL  "https://nextport-dl.a-fzc17.workers.dev/catalog.json"
 #define NP_DEFAULT_BACKUP_URL   ""
 #define NP_UPDATE_MANIFEST_URL  "https://nextport-dl.a-fzc17.workers.dev/updates.json"
