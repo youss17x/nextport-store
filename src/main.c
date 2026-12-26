@@ -410,8 +410,42 @@ static void adjust_setting(int idx, int dir) {
     }
 }
 
+static void *force_update_thread(void *arg) {
+    (void)arg;
+    char msg[256] = {0};
+    bool ok = np_check_app_update(true, msg, sizeof(msg));
+    strncpy(g_app.force_update_msg,
+            msg[0] ? msg : (ok ? "Updated! Please restart NextPort Store." : "Update failed — update via Prospero Store or GitHub."),
+            sizeof(g_app.force_update_msg) - 1);
+    if (ok) {
+        g_app.force_update_done = 1;
+        np_pad_set_lightbar(0, 235, 130);
+    } else {
+        ui_feedback_error();
+    }
+    g_app.force_update_busy = 0;
+    return NULL;
+}
+
 static void handle_input(const NpPadState *pad) {
     const NpStrings *L = cur_lang();
+    if (g_app.force_update_required) {
+        if (!g_app.force_update_busy && !g_app.force_update_done && (pad->pressed & NP_BTN_CROSS)) {
+            g_app.force_update_busy = 1;
+            snprintf(g_app.force_update_msg, sizeof(g_app.force_update_msg),
+                     "Downloading NextPort Store v%s...", g_app.force_update_ver);
+            ui_feedback_install();
+            pthread_t th;
+            if (pthread_create(&th, NULL, force_update_thread, NULL) == 0) {
+                pthread_detach(th);
+            } else {
+                g_app.force_update_busy = 0;
+                snprintf(g_app.force_update_msg, sizeof(g_app.force_update_msg),
+                         "Failed to start updater — update via Prospero Store.");
+            }
+        }
+        return;
+    }
     if (g_app.modal == NP_MODAL_DOWNLOADING) {
         if (g_app.dl.status == NP_DL_RUNNING) {
             if (pad->pressed & NP_BTN_CROSS) {
@@ -1666,6 +1700,49 @@ static void *art_loader_thread(void *arg) {
     return NULL;
 }
 
+static void render_force_update_gate(void) {
+    np_gfx_rect(0, 0, NP_SCREEN_W, NP_SCREEN_H, np_rgba(4, 8, 18, 220));
+    int mw = 920, mh = 380;
+    int mx = (NP_SCREEN_W - mw) / 2;
+    int my = (NP_SCREEN_H - mh) / 2;
+    draw_glass_panel(mx, my, mw, mh, 32,
+                     np_rgba(44, 72, 122, 200), np_rgba(14, 22, 44, 232),
+                     g_app.force_update_done ? np_rgba(45, 235, 145, 220) : np_rgba(95, 195, 255, 210), true);
+
+    char hdr[128];
+    snprintf(hdr, sizeof(hdr), "Update Required — NextPort Store v%s",
+             g_app.force_update_ver[0] ? g_app.force_update_ver : "Latest");
+    int hw = np_text_measure(hdr, 32, true);
+    draw_shadow_text(mx + (mw - hw) / 2, my + 44, mw - 80, hdr, 32, np_rgba(255, 255, 255, 255));
+
+    const char *sub = g_app.force_update_done
+        ? "Update installed! Close and reopen NextPort Store to continue."
+        : "This version is outdated. Please update to continue using NextPort Store.";
+    int sw = np_text_measure(sub, 20, false);
+    np_text_draw(mx + (mw - sw) / 2, my + 106, sub, 20, false, np_rgba(205, 225, 250, 240));
+
+    if (g_app.force_update_notes[0]) {
+        np_text_draw_clipped(mx + 56, my + 152, mw - 112, g_app.force_update_notes,
+                             18, false, np_rgba(165, 198, 235, 225));
+    }
+
+    if (g_app.force_update_msg[0]) {
+        int mw2 = np_text_measure(g_app.force_update_msg, 20, true);
+        uint32_t col = g_app.force_update_done ? np_rgba(75, 245, 165, 255) : np_rgba(140, 218, 255, 255);
+        np_text_draw(mx + (mw - mw2) / 2, my + 206, g_app.force_update_msg, 20, true, col);
+    }
+
+    if (!g_app.force_update_done) {
+        int bw = 340, bh = 68;
+        int bx = mx + (mw - bw) / 2;
+        int by = my + 264;
+        const char *lbl = g_app.force_update_busy ? "Updating..." : "Update Now (X)";
+        draw_crystal_active(bx, by, bw, bh, 34);
+        int tw = np_text_measure(lbl, 23, true);
+        np_text_draw(bx + (bw - tw) / 2, by + 20, lbl, 23, true, np_rgba(255, 255, 255, 255));
+    }
+}
+
 int main(void) {
     memset(&g_app, 0, sizeof(g_app));
     strcpy(g_app.store_name, "NextPort Store");
@@ -1689,7 +1766,10 @@ int main(void) {
     (void)np_net_init();
     np_load_config(&g_app);
     np_audio_set_volume(g_app.bgm_volume);
-    (void)np_fetch_catalog(&g_app);
+    (void)np_check_mandatory_update(&g_app);
+    if (!g_app.force_update_required) {
+        (void)np_fetch_catalog(&g_app);
+    }
     rebuild_filter();
     refresh_storage_and_pkgs();
     update_page_lightbar();
@@ -1728,7 +1808,8 @@ int main(void) {
         }
 
         render_ps5_footer();
-        if (g_app.modal == NP_MODAL_DETAIL) render_detail_modal(sel);
+        if (g_app.force_update_required) render_force_update_gate();
+        else if (g_app.modal == NP_MODAL_DETAIL) render_detail_modal(sel);
         else if (g_app.modal == NP_MODAL_DOWNLOADING) render_download_modal();
         render_toast();
         np_gfx_end_frame();

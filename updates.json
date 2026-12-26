@@ -1,6 +1,8 @@
 {
-  "version": "1.0.2",
-  "eboot_url": "https://github.com/youss17x/nextport-store/releases/download/v1.0.2/eboot.bin",
-  "helper_url": "https://github.com/youss17x/nextport-store/releases/download/v1.0.2/np_bgft_helper.elf",
-  "notes": "Direct CDN streaming via persistent mbedTLS background proxy (faster downloads, stays active when app is closed)."
+  "version": "1.0.3",
+  "min_version": "1.0.3",
+  "force": false,
+  "eboot_url": "https://github.com/youss17x/nextport-store/releases/download/v1.0.3/eboot.bin",
+  "helper_url": "https://github.com/youss17x/nextport-store/releases/download/v1.0.3/np_bgft_helper.elf",
+  "notes": "TLS keep-alive connection pool + DNS cache + remote mandatory update gate."
 }

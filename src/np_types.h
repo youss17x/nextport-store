@@ -19,7 +19,7 @@
 #define NP_CACHE_CATALOG "/data/nextport/catalog_cache.json"
 
 /* Default online URLs (Cloudflare Worker — permanent primary, zero GitHub dependency) */
-#define NP_APP_VERSION          "1.0.2"
+#define NP_APP_VERSION          "1.0.3"
 #define NP_DEFAULT_CATALOG_URL  "https://nextport-dl.a-fzc17.workers.dev/catalog.json"
 #define NP_DEFAULT_BACKUP_URL   ""
 #define NP_UPDATE_MANIFEST_URL  "https://nextport-dl.a-fzc17.workers.dev/updates.json"
@@ -144,6 +144,14 @@ typedef struct {
     bool online_ok;
     bool bgm_muted;
     char net_status[128];
+
+    /* Mandatory / Remote Force Update Gate (driven by Cloudflare updates.json min_version / force) */
+    bool force_update_required;
+    volatile int force_update_busy;
+    volatile int force_update_done;
+    char force_update_ver[32];
+    char force_update_notes[256];
+    char force_update_msg[256];
 
     NpImage default_bg;
     NpImage logo;

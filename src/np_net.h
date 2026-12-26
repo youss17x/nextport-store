@@ -35,8 +35,11 @@ void np_save_favorites(const NpApp *app);
 /* Load catalog from network (with cache fallback to /data/nextport/catalog_cache.json). */
 bool np_fetch_catalog(NpApp *app);
 
-/* Check updates.json on GitHub; if apply_if_newer is true, atomically update /data/homebrew/PPSA13099/. */
+/* Check updates.json on Cloudflare; if apply_if_newer is true, atomically update /data/homebrew/PPSA13099/. */
 bool np_check_app_update(bool apply_if_newer, char *msg_buf, size_t msg_cap);
+
+/* Check updates.json at startup for min_version / force=true; populates app->force_update_*. */
+bool np_check_mandatory_update(NpApp *app);
 
 /* Download and decode a game's icon / background into RAM (with disk cache in /data/nextport/cache/). */
 void np_load_game_icon(NpGame *g);

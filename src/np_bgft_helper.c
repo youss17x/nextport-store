@@ -31,8 +31,8 @@
 #include <mbedtls/platform_time.h>
 #include <mbedtls/ssl.h>
 
-#define NP_HELPER_PORT       12824
-#define NP_HELPER_PROXY_PORT 12825
+#define NP_HELPER_PORT       12826
+#define NP_HELPER_PROXY_PORT 12827
 #define NP_PROXY_SLOTS       8
 #define NP_HELPER_LOG        "/data/nextport/bgft_helper.log"
 
@@ -204,33 +204,195 @@ static int parse_https_url(const char *url, char *host, size_t hcap, int *port, 
     return 0;
 }
 
-static int connect_tcp(const char *host, int port) {
-    char port_s[16];
-    snprintf(port_s, sizeof(port_s), "%d", port);
+/* --- DNS Cache + Persistent TLS Keep-Alive Connection Pool (4 slots) --- */
+static char            g_dns_host[256];
+static struct in_addr  g_dns_addr;
+static time_t          g_dns_ts = 0;
+static pthread_mutex_t g_dns_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int resolve_host_cached(const char *host, struct in_addr *out) {
+    time_t now = time(NULL);
+    pthread_mutex_lock(&g_dns_lock);
+    if (g_dns_host[0] && strcmp(g_dns_host, host) == 0 && (now - g_dns_ts) < 300) {
+        *out = g_dns_addr;
+        pthread_mutex_unlock(&g_dns_lock);
+        return 0;
+    }
+    pthread_mutex_unlock(&g_dns_lock);
+
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(host, port_s, &hints, &res) != 0 || !res) return -1;
+    if (getaddrinfo(host, NULL, &hints, &res) != 0 || !res) return -1;
+    struct in_addr a = ((struct sockaddr_in *)res->ai_addr)->sin_addr;
+    freeaddrinfo(res);
 
-    int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    if (fd < 0) { freeaddrinfo(res); return -1; }
+    pthread_mutex_lock(&g_dns_lock);
+    strncpy(g_dns_host, host, sizeof(g_dns_host) - 1);
+    g_dns_host[sizeof(g_dns_host) - 1] = '\0';
+    g_dns_addr = a;
+    g_dns_ts = now;
+    pthread_mutex_unlock(&g_dns_lock);
+    *out = a;
+    return 0;
+}
+
+static int connect_tcp(const char *host, int port) {
+    struct in_addr ip;
+    if (resolve_host_cached(host, &ip) != 0) return -1;
+
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
 
     struct timeval tv = { 25, 0 };
     (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     int one = 1;
     (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-    int rcvbuf = 512 * 1024;
+    int rcvbuf = 2 * 1024 * 1024;
     (void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
 
-    if (connect(fd, res->ai_addr, res->ai_addrlen) < 0) {
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)port);
+    sa.sin_addr = ip;
+
+    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
         close(fd);
-        freeaddrinfo(res);
         return -1;
     }
-    freeaddrinfo(res);
     return fd;
+}
+
+#define NP_TLS_POOL_SIZE 6
+typedef struct {
+    int                 in_use;
+    int                 valid;
+    int                 fd;
+    int                 port;
+    char                host[256];
+    mbedtls_ssl_context ssl;
+} TlsConn;
+
+static TlsConn         g_tls_pool[NP_TLS_POOL_SIZE];
+static pthread_mutex_t g_tls_pool_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static TlsConn *tls_pool_acquire(const char *host, int port) {
+    /* 1. Try reusing an existing idle keep-alive TLS connection to the same host:port */
+    pthread_mutex_lock(&g_tls_pool_lock);
+    for (int i = 0; i < NP_TLS_POOL_SIZE; i++) {
+        if (!g_tls_pool[i].in_use && g_tls_pool[i].valid &&
+            g_tls_pool[i].port == port && strcmp(g_tls_pool[i].host, host) == 0) {
+            g_tls_pool[i].in_use = 1;
+            pthread_mutex_unlock(&g_tls_pool_lock);
+            return &g_tls_pool[i];
+        }
+    }
+    /* 2. Claim a free slot */
+    TlsConn *slot = NULL;
+    for (int i = 0; i < NP_TLS_POOL_SIZE; i++) {
+        if (!g_tls_pool[i].in_use && !g_tls_pool[i].valid) {
+            g_tls_pool[i].in_use = 1;
+            slot = &g_tls_pool[i];
+            break;
+        }
+    }
+    if (!slot) {
+        for (int i = 0; i < NP_TLS_POOL_SIZE; i++) {
+            if (!g_tls_pool[i].in_use) {
+                g_tls_pool[i].in_use = 1;
+                if (g_tls_pool[i].valid) {
+                    mbedtls_ssl_free(&g_tls_pool[i].ssl);
+                    if (g_tls_pool[i].fd >= 0) close(g_tls_pool[i].fd);
+                    g_tls_pool[i].valid = 0;
+                    g_tls_pool[i].fd = -1;
+                }
+                slot = &g_tls_pool[i];
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_tls_pool_lock);
+
+    TlsConn *c = slot ? slot : (TlsConn *)calloc(1, sizeof(TlsConn));
+    if (!c) return NULL;
+    c->fd = connect_tcp(host, port);
+    if (c->fd < 0) {
+        if (slot) {
+            pthread_mutex_lock(&g_tls_pool_lock);
+            slot->in_use = 0;
+            pthread_mutex_unlock(&g_tls_pool_lock);
+        } else {
+            free(c);
+        }
+        return NULL;
+    }
+
+    mbedtls_ssl_init(&c->ssl);
+    if (mbedtls_ssl_setup(&c->ssl, &g_ssl_conf) != 0 ||
+        mbedtls_ssl_set_hostname(&c->ssl, host) != 0) {
+        mbedtls_ssl_free(&c->ssl);
+        close(c->fd);
+        c->fd = -1;
+        if (slot) {
+            pthread_mutex_lock(&g_tls_pool_lock);
+            slot->in_use = 0;
+            pthread_mutex_unlock(&g_tls_pool_lock);
+        } else {
+            free(c);
+        }
+        return NULL;
+    }
+    mbedtls_ssl_set_bio(&c->ssl, &c->fd, tls_bio_send, tls_bio_recv, NULL);
+
+    int hs_rc = 0;
+    while ((hs_rc = mbedtls_ssl_handshake(&c->ssl)) != 0) {
+        if (hs_rc != MBEDTLS_ERR_SSL_WANT_READ && hs_rc != MBEDTLS_ERR_SSL_WANT_WRITE) {
+            mbedtls_ssl_free(&c->ssl);
+            close(c->fd);
+            c->fd = -1;
+            if (slot) {
+                pthread_mutex_lock(&g_tls_pool_lock);
+                slot->in_use = 0;
+                pthread_mutex_unlock(&g_tls_pool_lock);
+            } else {
+                free(c);
+            }
+            return NULL;
+        }
+    }
+
+    strncpy(c->host, host, sizeof(c->host) - 1);
+    c->host[sizeof(c->host) - 1] = '\0';
+    c->port = port;
+    c->valid = 1;
+    return c;
+}
+
+static void tls_pool_release(TlsConn *c, int keep_alive) {
+    if (!c) return;
+    int is_pooled = (c >= g_tls_pool && c < g_tls_pool + NP_TLS_POOL_SIZE);
+    if (!keep_alive || !is_pooled) {
+        if (c->valid) {
+            mbedtls_ssl_free(&c->ssl);
+            if (c->fd >= 0) close(c->fd);
+            c->valid = 0;
+            c->fd = -1;
+        }
+        if (is_pooled) {
+            pthread_mutex_lock(&g_tls_pool_lock);
+            c->in_use = 0;
+            pthread_mutex_unlock(&g_tls_pool_lock);
+        } else {
+            free(c);
+        }
+    } else {
+        pthread_mutex_lock(&g_tls_pool_lock);
+        c->in_use = 0;
+        pthread_mutex_unlock(&g_tls_pool_lock);
+    }
 }
 
 static int send_all_fd(int fd, const void *buf, size_t len) {
@@ -337,46 +499,11 @@ static void *proxy_client_thread(void *arg) {
         return NULL;
     }
 
-    int ufd = connect_tcp(host, port);
-    if (ufd < 0) {
-        log_line("PROXY_ERR tcp_connect");
-        free(cdn_url);
-        close(csock);
-        return NULL;
-    }
-
-    mbedtls_ssl_context ssl;
-    mbedtls_ssl_init(&ssl);
-    if (mbedtls_ssl_setup(&ssl, &g_ssl_conf) != 0 ||
-        mbedtls_ssl_set_hostname(&ssl, host) != 0) {
-        mbedtls_ssl_free(&ssl);
-        close(ufd);
-        free(cdn_url);
-        close(csock);
-        return NULL;
-    }
-    mbedtls_ssl_set_bio(&ssl, &ufd, tls_bio_send, tls_bio_recv, NULL);
-
-    int hs_rc = 0;
-    while ((hs_rc = mbedtls_ssl_handshake(&ssl)) != 0) {
-        if (hs_rc != MBEDTLS_ERR_SSL_WANT_READ && hs_rc != MBEDTLS_ERR_SSL_WANT_WRITE) {
-            char eb[96];
-            snprintf(eb, sizeof(eb), "PROXY_ERR tls_hs=-0x%04x", (unsigned)(-hs_rc));
-            log_line(eb);
-            mbedtls_ssl_free(&ssl);
-            close(ufd);
-            free(cdn_url);
-            close(csock);
-            return NULL;
-        }
-    }
-
     char *up_req = (char *)malloc(3072);
-    if (!up_req) {
-        mbedtls_ssl_free(&ssl);
-        close(ufd);
-        free(cdn_url);
-        close(csock);
+    size_t bsz = 256 * 1024;
+    uint8_t *buf = (uint8_t *)malloc(bsz);
+    if (!up_req || !buf) {
+        free(up_req); free(buf); free(cdn_url); close(csock);
         return NULL;
     }
     int ulen;
@@ -386,73 +513,91 @@ static void *proxy_client_thread(void *arg) {
                         "Host: %s\r\n"
                         "User-Agent: NextPortStore/1.0\r\n"
                         "Range: %s\r\n"
-                        "Connection: close\r\n\r\n",
+                        "Connection: keep-alive\r\n\r\n",
                         path, host, range_hdr);
     } else {
         ulen = snprintf(up_req, 3072,
                         "GET %s HTTP/1.1\r\n"
                         "Host: %s\r\n"
                         "User-Agent: NextPortStore/1.0\r\n"
-                        "Connection: close\r\n\r\n",
+                        "Connection: keep-alive\r\n\r\n",
                         path, host);
     }
     free(cdn_url);
 
-    int woff = 0;
-    while (woff < ulen) {
-        int wn = mbedtls_ssl_write(&ssl, (const unsigned char *)up_req + woff, (size_t)(ulen - woff));
-        if (wn == MBEDTLS_ERR_SSL_WANT_READ || wn == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
-        if (wn <= 0) { woff = -1; break; }
-        woff += wn;
-    }
-    free(up_req);
-    if (woff < 0) {
-        mbedtls_ssl_free(&ssl);
-        close(ufd);
-        close(csock);
-        return NULL;
-    }
-
-    /* Read upstream HTTP response headers until \r\n\r\n */
-    size_t bsz = 64 * 1024;
-    uint8_t *buf = (uint8_t *)malloc(bsz);
-    if (!buf) {
-        mbedtls_ssl_free(&ssl);
-        close(ufd);
-        close(csock);
-        return NULL;
-    }
-
+    /* Try up to 2 attempts: 1st may hit a stale pooled keep-alive socket, 2nd opens fresh TLS */
+    TlsConn *tc = NULL;
     size_t hgot = 0;
     char *hdr_end = NULL;
-    while (hgot + 1 < 8192) {
-        int rn = mbedtls_ssl_read(&ssl, buf + hgot, 8192 - 1 - hgot);
-        if (rn == MBEDTLS_ERR_SSL_WANT_READ || rn == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
-        if (rn <= 0) break;
-        hgot += (size_t)rn;
-        buf[hgot] = '\0';
-        hdr_end = strstr((char *)buf, "\r\n\r\n");
-        if (hdr_end) break;
-    }
-
     int status = 0;
-    if (hdr_end) {
-        const char *sp = strchr((char *)buf, ' ');
-        if (sp) status = atoi(sp + 1);
+    for (int attempt = 0; attempt < 2; attempt++) {
+        tc = tls_pool_acquire(host, port);
+        if (!tc) break;
+
+        int woff = 0;
+        while (woff < ulen) {
+            int wn = mbedtls_ssl_write(&tc->ssl, (const unsigned char *)up_req + woff, (size_t)(ulen - woff));
+            if (wn == MBEDTLS_ERR_SSL_WANT_READ || wn == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+            if (wn <= 0) { woff = -1; break; }
+            woff += wn;
+        }
+        if (woff < 0) {
+            tls_pool_release(tc, 0);
+            tc = NULL;
+            continue;
+        }
+
+        hgot = 0;
+        hdr_end = NULL;
+        while (hgot + 1 < 8192) {
+            int rn = mbedtls_ssl_read(&tc->ssl, buf + hgot, 8192 - 1 - hgot);
+            if (rn == MBEDTLS_ERR_SSL_WANT_READ || rn == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+            if (rn <= 0) break;
+            hgot += (size_t)rn;
+            buf[hgot] = '\0';
+            hdr_end = strstr((char *)buf, "\r\n\r\n");
+            if (hdr_end) break;
+        }
+        if (hdr_end) {
+            const char *sp = strchr((char *)buf, ' ');
+            if (sp) status = atoi(sp + 1);
+            break;
+        }
+        tls_pool_release(tc, 0);
+        tc = NULL;
     }
-    if (!hdr_end || status < 200 || status >= 300) {
-        char eb[96];
-        snprintf(eb, sizeof(eb), "PROXY_ERR up_status=%d hgot=%zu", status, hgot);
-        log_line(eb);
+    free(up_req);
+
+    if (!tc || !hdr_end || status < 200 || status >= 300) {
+        if (tc) tls_pool_release(tc, 0);
         free(buf);
-        mbedtls_ssl_free(&ssl);
-        close(ufd);
         close(csock);
         return NULL;
     }
 
-    int sndbuf = 1024 * 1024;
+    /* Parse upstream Content-Length + Connection header so we know when to safely reuse TLS socket */
+    uint64_t up_clen = 0;
+    int has_up_clen = 0;
+    int up_close = 0;
+    const char *hp = (const char *)buf;
+    while (hp < hdr_end) {
+        if (strncasecmp(hp, "Content-Length:", 15) == 0) {
+            up_clen = strtoull(hp + 15, NULL, 10);
+            has_up_clen = 1;
+        } else if (strncasecmp(hp, "Connection:", 11) == 0) {
+            const char *v = hp + 11;
+            while (*v == ' ' || *v == '\t') v++;
+            if (strncasecmp(v, "close", 5) == 0) up_close = 1;
+        }
+        const char *nl = strchr(hp, '\n');
+        if (!nl || nl >= hdr_end) break;
+        hp = nl + 1;
+    }
+
+    int sndbuf = 2 * 1024 * 1024;
     (void)setsockopt(csock, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+    int one = 1;
+    (void)setsockopt(csock, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 
     char out_hdr[512];
     int ohlen;
@@ -477,22 +622,29 @@ static void *proxy_client_thread(void *arg) {
     }
 
     int broken = (send_all_fd(csock, out_hdr, (size_t)ohlen) != 0);
+    uint64_t body_read = 0;
     if (!broken) {
         size_t body_off = (size_t)((hdr_end + 4) - (char *)buf);
         if (hgot > body_off) {
-            if (send_all_fd(csock, buf + body_off, hgot - body_off) != 0) broken = 1;
+            size_t extra = hgot - body_off;
+            body_read += extra;
+            if (send_all_fd(csock, buf + body_off, extra) != 0) broken = 1;
         }
     }
     while (!broken) {
-        int rn = mbedtls_ssl_read(&ssl, buf, bsz);
+        if (has_up_clen && body_read >= up_clen) break;
+        size_t want = bsz;
+        if (has_up_clen && (up_clen - body_read) < want) want = (size_t)(up_clen - body_read);
+        int rn = mbedtls_ssl_read(&tc->ssl, buf, want);
         if (rn == MBEDTLS_ERR_SSL_WANT_READ || rn == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
-        if (rn <= 0) break;
+        if (rn <= 0) { broken = 1; break; }
+        body_read += (uint64_t)rn;
         if (send_all_fd(csock, buf, (size_t)rn) != 0) { broken = 1; break; }
     }
 
+    int reusable = (!broken && has_up_clen && body_read == up_clen && !up_close);
+    tls_pool_release(tc, reusable);
     free(buf);
-    mbedtls_ssl_free(&ssl);
-    close(ufd);
     close(csock);
     return NULL;
 }

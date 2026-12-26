@@ -185,7 +185,7 @@ static int load_sysmod_handle(uint16_t id, const char *sprx_path) {
 static int  g_in_sandbox = -1;
 static char g_sandbox_word[64] = {0};
 
-#define NP_BGFT_HELPER_PORT 12824
+#define NP_BGFT_HELPER_PORT 12826
 #define NP_ELFLDR_PORT      9021
 
 static int  g_helper_ready = 0;
@@ -2369,6 +2369,47 @@ bool np_check_app_update(bool apply_if_newer, char *msg_buf, size_t msg_cap) {
 
     if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Updated to v%s! Restart NextPort to apply", remote_ver);
     return true;
+}
+
+bool np_check_mandatory_update(NpApp *app) {
+    if (!app) return false;
+    app->force_update_required = false;
+    app->force_update_busy = 0;
+    app->force_update_done = 0;
+    app->force_update_ver[0] = '\0';
+    app->force_update_notes[0] = '\0';
+    app->force_update_msg[0] = '\0';
+
+    char url[600];
+    snprintf(url, sizeof(url), "%s?t=%lld", NP_UPDATE_MANIFEST_URL, (long long)time(NULL));
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    int status = 0;
+    if (!np_http_get_mem(url, &buf, &len, &status) || !buf || status != 200 || len < 16) {
+        free(buf);
+        return false;
+    }
+
+    char remote_ver[32] = {0};
+    char min_ver[32] = {0};
+    char notes[256] = {0};
+    json_get_str((const char *)buf, (const char *)buf + len, "version", remote_ver, sizeof(remote_ver));
+    json_get_str((const char *)buf, (const char *)buf + len, "min_version", min_ver, sizeof(min_ver));
+    json_get_str((const char *)buf, (const char *)buf + len, "notes", notes, sizeof(notes));
+    bool force_flag = (strstr((const char *)buf, "\"force\": true") != NULL ||
+                       strstr((const char *)buf, "\"force\":true") != NULL);
+    free(buf);
+
+    bool need = false;
+    if (min_ver[0] && np_cmp_ver(NP_APP_VERSION, min_ver) < 0) need = true;
+    if (force_flag && remote_ver[0] && np_cmp_ver(NP_APP_VERSION, remote_ver) < 0) need = true;
+
+    if (need) {
+        app->force_update_required = true;
+        strncpy(app->force_update_ver, remote_ver[0] ? remote_ver : min_ver, sizeof(app->force_update_ver) - 1);
+        strncpy(app->force_update_notes, notes, sizeof(app->force_update_notes) - 1);
+    }
+    return need;
 }
 
 static void publish_img(NpImage *dst, const NpImage *tmp) {
