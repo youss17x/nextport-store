@@ -51,14 +51,44 @@ extern int sceHttp2DeleteTemplate(int tmpl_id);
 #define p_http2_set_conn_to  sceHttp2SetConnectTimeOut
 #define p_http2_set_recv_to  sceHttp2SetRecvTimeOut
 #define NP_WORKER_HOST       "nextport-dl.a-fzc17.workers.dev"
-#ifndef NP_WORKER_KEY
-#define NP_WORKER_KEY        ""
+#if defined(__has_include)
+#if __has_include("np_worker_key_gen.h")
+#include "np_worker_key_gen.h"
+#define NP_HAS_OBF_KEY 1
 #endif
+#endif
+
+static void np_wipe_buf(void *p, size_t n) {
+    volatile uint8_t *vp = (volatile uint8_t *)p;
+    for (size_t i = 0; i < n; i++) vp[i] = 0;
+}
+
+__attribute__((noinline))
+static bool np_decode_worker_key(char *out, size_t cap) {
+#ifdef NP_HAS_OBF_KEY
+    const volatile uint8_t *enc = k_np_wkey_enc;
+    volatile size_t len = k_np_wkey_len;
+    if (len == 0 || len + 1 > cap) return false;
+    for (size_t i = 0; i < len; i++) {
+        uint8_t mask = (uint8_t)(0x5Au ^ (uint8_t)((i * 0x2Du + 0x13u) & 0xFFu));
+        out[i] = (char)(enc[i] ^ mask);
+    }
+    out[len] = '\0';
+    return true;
+#else
+    (void)out; (void)cap;
+    return false;
+#endif
+}
 
 static int np_http2_create_req_auth(int tmpl_id, const char *method, const char *url, uint64_t clen) {
     int req = sceHttp2CreateRequestWithURL(tmpl_id, method, url, clen);
-    if (req >= 0 && NP_WORKER_KEY[0] && url && strstr(url, NP_WORKER_HOST) != NULL) {
-        (void)sceHttp2AddRequestHeader(req, "X-NextPort-Key", NP_WORKER_KEY, 0);
+    if (req >= 0 && url && strstr(url, NP_WORKER_HOST) != NULL) {
+        char wkey[64];
+        if (np_decode_worker_key(wkey, sizeof(wkey))) {
+            (void)sceHttp2AddRequestHeader(req, "X-NextPort-Key", wkey, 0);
+            np_wipe_buf(wkey, sizeof(wkey));
+        }
     }
     return req;
 }
@@ -1066,26 +1096,29 @@ bool np_dpi_install_pkg(const NpGame *game, char *err_buf, size_t err_cap) {
     }
 
     /* Attach Worker auth query token for Sony BGFT (which does not send custom headers). */
-    if (NP_WORKER_KEY[0] && strstr(dpi_target, NP_WORKER_HOST) != NULL && strstr(dpi_target, "k=") == NULL) {
+    char wkey[64];
+    bool has_wkey = np_decode_worker_key(wkey, sizeof(wkey));
+    if (has_wkey && strstr(dpi_target, NP_WORKER_HOST) != NULL && strstr(dpi_target, "k=") == NULL) {
         size_t cur_len = strlen(dpi_target);
         const char *sep = strchr(dpi_target, '?') ? "&k=" : "?k=";
-        if (cur_len + strlen(sep) + strlen(NP_WORKER_KEY) + 1 < sizeof(dpi_target)) {
+        if (cur_len + strlen(sep) + strlen(wkey) + 1 < sizeof(dpi_target)) {
             strcat(dpi_target, sep);
-            strcat(dpi_target, NP_WORKER_KEY);
+            strcat(dpi_target, wkey);
         }
     }
 
     char icon_target[512];
     strncpy(icon_target, game->icon_url, sizeof(icon_target) - 1);
     icon_target[sizeof(icon_target) - 1] = '\0';
-    if (NP_WORKER_KEY[0] && strstr(icon_target, NP_WORKER_HOST) != NULL && strstr(icon_target, "k=") == NULL) {
+    if (has_wkey && strstr(icon_target, NP_WORKER_HOST) != NULL && strstr(icon_target, "k=") == NULL) {
         size_t cur_len = strlen(icon_target);
         const char *sep = strchr(icon_target, '?') ? "&k=" : "?k=";
-        if (cur_len + strlen(sep) + strlen(NP_WORKER_KEY) + 1 < sizeof(icon_target)) {
+        if (cur_len + strlen(sep) + strlen(wkey) + 1 < sizeof(icon_target)) {
             strcat(icon_target, sep);
-            strcat(icon_target, NP_WORKER_KEY);
+            strcat(icon_target, wkey);
         }
     }
+    np_wipe_buf(wkey, sizeof(wkey));
 
     /* Tier 1: Try Direct Sony BGFT if privileged libSceAppInstUtil is available in this environment */
     if (g_fn_install_by_pkg) {
