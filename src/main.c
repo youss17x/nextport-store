@@ -278,6 +278,14 @@ static void trigger_smart_install(NpGame *g) {
 
 static void handle_game_activate(NpGame *g) {
     if (!g) return;
+    /* Re-check live so an already-installed game cannot be accidentally re-queued
+     * (cancelling a duplicate PS5 BGFT download removes the existing installed app!) */
+    g->installed = np_check_game_installed(g->id);
+    if (g->installed) {
+        ui_feedback_back();
+        show_toast("Already installed on PS5 — delete from Home to reinstall", false);
+        return;
+    }
     if (g_app.pkg_dl_mode == 1) {
         trigger_smart_install(g);
 #if NP_ENABLE_DISK_DOWNLOAD
@@ -1367,7 +1375,8 @@ static void render_ps5_footer(void) {
         draw_footer_glass_btn(&x, y, "TRI", "Check Update");
         draw_footer_glass_btn(&x, y, "L1/R1", L->btn_switch_tab);
     } else {
-        draw_footer_glass_btn(&x, y, "X", L->btn_install);
+        NpGame *sel = active_game();
+        draw_footer_glass_btn(&x, y, "X", (sel && sel->installed) ? L->installed_badge : L->btn_install);
         draw_footer_glass_btn(&x, y, "L1/R1", L->btn_switch_tab);
         if (g_app.page == NP_PAGE_BROWSE) {
             draw_footer_glass_btn(&x, y, "L2/R2", L->btn_category);
