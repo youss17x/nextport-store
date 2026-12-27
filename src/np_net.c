@@ -1635,9 +1635,15 @@ void np_run_net_diag(NpNetDiag *out) {
         free(buf);
     }
     /* 3. BGFT Helper, ELF Loader (9021), etaHEN DPI v2 (12800) */
-    out->helper_ok = np_bgft_helper_ping();
     out->elfldr_ok = tcp_probe_local(9021);
     out->dpi_ok    = tcp_probe_local(12800);
+    out->helper_ok = np_bgft_helper_ping();
+    if (!out->helper_ok && out->elfldr_ok) {
+        /* Auto-deploy helper during Test Connection so diagnostics reflect real helper bootability */
+        if (np_bgft_helper_deploy_via_elfldr()) {
+            out->helper_ok = np_bgft_helper_ping();
+        }
+    }
     out->done = true;
 }
 

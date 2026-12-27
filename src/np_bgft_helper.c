@@ -1354,8 +1354,10 @@ static int read_latest_game_log(const char *data_dir, char *out, size_t cap) {
     DIR *d = opendir(ldir);
     if (!d) return 0;
 
-    char best_path[512] = {0};
-    time_t best_mt = 0;
+    char best_game_path[512] = {0};
+    time_t best_game_mt = 0;
+    char fallback_path[512] = {0};
+    time_t fallback_mt = 0;
     struct dirent *e;
     while ((e = readdir(d)) != NULL) {
         if (e->d_name[0] == '.') continue;
@@ -1366,13 +1368,30 @@ static int read_latest_game_log(const char *data_dir, char *out, size_t cap) {
         if (n <= 0 || (size_t)n >= sizeof(full)) continue;
         struct stat st;
         if (stat(full, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
-            if (!best_path[0] || st.st_mtime >= best_mt) {
-                best_mt = st.st_mtime;
-                strncpy(best_path, full, sizeof(best_path) - 1);
+            int is_launcher = 0;
+            FILE *hf = fopen(full, "rb");
+            if (hf) {
+                char hdr[160];
+                size_t hr = fread(hdr, 1, sizeof(hdr) - 1, hf);
+                fclose(hf);
+                hdr[hr] = '\0';
+                if (strstr(hdr, "profile=launcher") != NULL) is_launcher = 1;
+            }
+            if (!is_launcher) {
+                if (!best_game_path[0] || st.st_mtime >= best_game_mt) {
+                    best_game_mt = st.st_mtime;
+                    strncpy(best_game_path, full, sizeof(best_game_path) - 1);
+                }
+            } else {
+                if (!fallback_path[0] || st.st_mtime >= fallback_mt) {
+                    fallback_mt = st.st_mtime;
+                    strncpy(fallback_path, full, sizeof(fallback_path) - 1);
+                }
             }
         }
     }
     closedir(d);
+    const char *best_path = best_game_path[0] ? best_game_path : fallback_path;
     if (!best_path[0]) return 0;
 
     FILE *f = fopen(best_path, "rb");
