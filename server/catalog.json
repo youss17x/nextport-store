@@ -14,7 +14,8 @@
       "description": "Experience the legendary Pro Evolution Soccer 2013 with full 4K DualSense icons, native online play via ThirteenServer, custom World Cup playlist, and 60 FPS.",
       "pkg_url": "https://nextport-dl.a-fzc17.workers.dev/PES%202013%20-%20PPSA13023%20-%20v1.0.0.pkg",
       "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13023_icon.jpg",
-      "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13023_bg.jpg"
+      "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13023_bg.jpg",
+      "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/1440p/4K @ 60 FPS via Kitserver 13 HD4K) | Custom 4K DualSense UI & button icons pack (512x512 32-bit RGBA) | Gameplay-only Football DualSense haptics & adaptive triggers | Native Online Multiplayer via ThirteenServer + World Cup playlist | Zero launcher UI & pre-configured XInput settings"
     },
     {
       "id": "PPSA13022",
@@ -27,7 +28,8 @@
       "description": "Power-up fueled arcade street racing featuring full DualSense adaptive triggers, native online via Amax Emu, and crisp 4K 60 FPS.",
       "pkg_url": "https://nextport-dl.a-fzc17.workers.dev/Blur%20-%20PPSA13022%20-%20v1.0.0.pkg",
       "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13022_icon.jpg",
-      "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13022_bg.jpg"
+      "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13022_bg.jpg",
+      "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/4K @ 60 FPS tuned D3D9+DXVK) | PlayStation DualSense button prompts injected via DS2TexInject | Racing DualSense: L2 hydraulic brake + 26Hz ABS, R2 gas + 48Hz RPM hum | Capped Power-Up/Drift rumble + Neon Cyan/Magenta Light Bar | Online Multiplayer ready via Amax Emu"
     },
     {
       "id": "PPSA13020",
@@ -40,7 +42,8 @@
       "description": "Command the forces of Sand and Water across an ancient Persian palace with acrobatic combat, DualSense adaptive triggers, and all bonus costumes unlocked.",
       "pkg_url": "https://nextport-dl.a-fzc17.workers.dev/Prince%20of%20Persia%20The%20Forgotten%20Sands%20-%20PPSA13020%20-%20v1.0.0.pkg",
       "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13020_icon.jpg",
-      "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13020_bg.jpg"
+      "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13020_bg.jpg",
+      "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/1440p/4K @ 60 FPS High graphics) | Real-time winmm hook: R2 trigger for Wall-Run/Climb, L2 for Water Freeze | DualSense Speaker ice/sand SFX + dynamic Sands/Water Light Bar | Native XInput vibration & all bonus costumes unlocked"
     },
     {
       "id": "PPSA13019",
@@ -53,7 +56,8 @@
       "description": "Take charge of a 1980s mountain border checkpoint: inspect documents, uncover hidden smuggling compartments, chase fugitives, and defend your outpost.",
       "pkg_url": "https://nextport-dl.a-fzc17.workers.dev/Contraband%20Police%20-%20PPSA13019%20-%20v1.0.0.pkg",
       "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13019_icon.jpg",
-      "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13019_bg.jpg"
+      "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13019_bg.jpg",
+      "changelog": "v1.0.0: Direct-boot 64-bit Unity IL2CPP + DXVK wrapper (1080p @ 60 FPS) | Custom PS5 scheduler stutter fix (WINE_PS5_SCHED) | Unity Raw Input DualSense controller support | Border-Patrol Blue/Crimson Light Bar + ultra-light Adaptive Triggers"
     },
     {
       "id": "PPSA13018",
@@ -64,6 +68,7 @@
       "size_bytes": 4728390836,
       "features": "Atmospheric Metroidvania | Hand-Painted Art & Orchestral Score | 4K 60 FPS",
       "description": "Journey through the dying forest of Nibel as a young guardian spirit in a deeply emotional platform-adventure featuring DualSense haptics and speaker audio.",
+      "changelog": "v1.0.0: Direct-boot 4K/1080p @ 60 FPS DXVK + Unity Raw Input DualSense | DualSense Speaker SFX, Ethereal Cyan Light Bar & ultra-light Triggers | v1.01 Update (110 MB): Fixed PS5 launch crash (added missing runtime module) | Auto-installs as native PS5 delta update",
       "pkg_url": "https://nextport-dl.a-fzc17.workers.dev/Ori%20and%20the%20Blind%20Forest%20Definitive%20Edition%20-%20PPSA13018%20-%20v1.0.0.pkg",
       "patch_url": "https://nextport-dl.a-fzc17.workers.dev/UPDATE_UP0000-PPSA13018_00-ORIBLINDFOREST00-A0101-V0101.pkg",
       "patch_version": "1.01",
@@ -82,7 +87,8 @@
       "description": "Go undercover inside Fox River State Penitentiary as Company agent Tom Paxton, navigating stealth missions, tense brawls, and prison intrigue.",
       "pkg_url": "https://nextport-dl.a-fzc17.workers.dev/Prison%20Break%20The%20Conspiracy%20-%20PPSA13017%20-%20v1.0.0.pkg",
       "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13017_icon.jpg",
-      "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13017_bg.jpg"
+      "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13017_bg.jpg",
+      "changelog": "v1.0.0: Direct-boot PS5 wrapper (1080p @ 60 FPS via DXVK) | Full DualSense XInput + rumble vibration support | Adaptive Triggers (L2/R2 resistance) tuned for stealth & combat | Fox River Steel-Blue / Alarm-Red dynamic Light Bar"
     },
     {
       "id": "PPSA13016",
@@ -95,7 +101,8 @@
       "description": "Navigate a dust-choked ruined city in search of your family, managing scarce supplies, perilous climbs, and psychological standoffs with desperate survivors.",
       "pkg_url": "https://nextport-dl.a-fzc17.workers.dev/I%20Am%20Alive%20-%20PPSA13016%20-%20v1.0.0.pkg",
       "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13016_icon.jpg",
-      "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13016_bg.jpg"
+      "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13016_bg.jpg",
+      "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/1440p/4K @ 60 FPS) | Full DualSense XInput controller mapping | Dynamic Light Bar + Rumble Adaptive Triggers for climbing & combat | Pre-configured graphics & zero launcher UI"
     },
     {
       "id": "PPSA13015",
@@ -108,7 +115,8 @@
       "description": "Compete in a high-stakes reality TV racing show where every drift builds power to trigger massive explosions, collapse structures, and reshape the track.",
       "pkg_url": "https://nextport-dl.a-fzc17.workers.dev/Split%20Second%20-%20PPSA13015%20-%20v1.0.0.pkg",
       "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13015_icon.jpg",
-      "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13015_bg.jpg"
+      "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13015_bg.jpg",
+      "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/1440p/4K) | Integrated glimpse_fix mod: 60 FPS unlock + SMAA anti-aliasing | Native PlayStation button prompts & DualSense XInput support | Zero launcher UI — boots straight into the race"
     },
     {
       "id": "PPSA13014",
@@ -121,7 +129,8 @@
       "description": "Hunted by the relentless Dahaka, travel to the cursed Island of Time and master brutal dual-weapon combos and time-bending powers to rewrite your fate.",
       "pkg_url": "https://nextport-dl.a-fzc17.workers.dev/Prince%20of%20Persia%20Warrior%20Within%20-%20PPSA13014%20-%20v1.0.0.pkg",
       "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13014_icon.jpg",
-      "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13014_bg.jpg"
+      "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13014_bg.jpg",
+      "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/1440p/4K @ 60 FPS via DXVK) | Native 16:9 widescreen fix + writable saves & Hardware.ini | Xidi DualSense DirectInput controller support | Zero launcher UI — instant boot"
     },
     {
       "id": "PPSA13013",
@@ -134,7 +143,8 @@
       "description": "Relive one of football gaming's most beloved eras with responsive first-touch control, authentic leagues, iconic soundtrack, and dynamic stamina triggers.",
       "pkg_url": "https://nextport-dl.a-fzc17.workers.dev/FIFA%2013%20-%20PPSA13013%20-%20v1.0.0.pkg",
       "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13013_icon.jpg",
-      "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13013_bg.jpg"
+      "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13013_bg.jpg",
+      "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/4K @ 60 FPS via DXVK) | Pre-configured fifasetup.ini & native DualSense button mapping | Dynamic stamina Adaptive Triggers & haptic vibration | Zero launcher UI — boots straight into FIFA 13"
     }
   ]
 }
