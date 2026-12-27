@@ -19,7 +19,7 @@
 #define NP_CACHE_CATALOG "/data/nextport/catalog_cache.json"
 
 /* Default online URLs (Cloudflare Worker primary + multi-CDN catalog fallback mirrors) */
-#define NP_APP_VERSION           "1.0.5"
+#define NP_APP_VERSION           "1.0.6"
 #define NP_DEFAULT_CATALOG_URL   "https://nextport-dl.a-fzc17.workers.dev/catalog.json"
 #define NP_DEFAULT_BACKUP_URL    "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/catalog.json"
 #define NP_DEFAULT_BACKUP_URL_2  "https://raw.githubusercontent.com/youss17x/nextport-store/main/server/catalog.json"
@@ -46,6 +46,7 @@ typedef struct {
     char description[NP_MAX_DESC];
     char features[NP_MAX_STR];
     char changelog[512];
+    char fw_note[160];
     char data_dir[64];
     char pkg_url[NP_MAX_URL];
     char patch_url[NP_MAX_URL];
@@ -55,6 +56,7 @@ typedef struct {
     char bg_url[NP_MAX_URL];
     bool installed;
     bool update_available;
+    bool coming_soon;
     char installed_ver[32]; /* e.g. 01.001.000 from /user/appmeta/<id>/param.json */
     bool favorite;
     bool icon_loaded;
@@ -100,7 +102,8 @@ typedef enum {
     NP_MODAL_INFO,
     NP_MODAL_DIAG,
     NP_MODAL_SEARCH,
-    NP_MODAL_MANAGE
+    NP_MODAL_MANAGE,
+    NP_MODAL_LOG
 } NpModal;
 
 #define NP_MAX_BGFT_TRACK 8
@@ -193,6 +196,13 @@ typedef struct {
 
     /* Network diagnostics state (Settings -> Square Test Connection) */
     NpNetDiag net_diag;
+
+    /* PS5 Firmware string & Crash Log Viewer / Reporter */
+    char         ps5_fw[32];
+    char         log_buf[4096];
+    char         log_status[160];
+    bool         log_has_file;
+    volatile int log_sending;
 
     /* Startup Update Notification & Mandatory Update Gate (driven by Cloudflare updates.json) */
     bool force_update_required;

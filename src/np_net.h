@@ -38,6 +38,26 @@ bool np_clear_game_cache(const char *data_dir, char *msg_buf, size_t msg_cap);
 /* Uninstall a PS5 game: mode 0=app only, 1=app+data (keep saves), 2=full clean wipe. */
 bool np_uninstall_game(const char *title_id, int mode, const char *data_dir, char *msg_buf, size_t msg_cap);
 
+/* Read real PS5 system firmware version (e.g. "13.60"). */
+void np_get_ps5_fw(char *out, size_t cap);
+
+/* Read tail of a port's latest log from /data/<data_dir>/logs/. */
+bool np_read_game_log(const char *data_dir, char *out_buf, size_t out_cap);
+
+/* Repair a port's Wine prefix & cache while preserving drive_c/users saves. */
+bool np_repair_game(const char *data_dir, char *msg_buf, size_t msg_cap);
+
+/* Write Safe DXVK Mode dxvk.conf (low compiler threads / async) + clear shader cache. */
+bool np_enable_safe_dxvk(const char *data_dir, char *msg_buf, size_t msg_cap);
+
+/* Send crash report (game + FW + log tail) to NextPort server & GitHub Issues. */
+bool np_send_crash_report(const NpGame *game, const char *ps5_fw, const char *log_txt,
+                          char *msg_buf, size_t msg_cap);
+
+/* Send store/BGFT download & network diagnostics log to NextPort server & GitHub Issues. */
+bool np_send_store_log_report(const char *ps5_fw, const NpNetDiag *diag,
+                              char *msg_buf, size_t msg_cap);
+
 /* Run quick network & helper diagnostics (Cloudflare Worker, jsDelivr Mirror, BGFT Helper). */
 void np_run_net_diag(NpNetDiag *out);
 

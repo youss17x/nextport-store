@@ -32,8 +32,8 @@
 #include <mbedtls/platform_time.h>
 #include <mbedtls/ssl.h>
 
-#define NP_HELPER_PORT       12838
-#define NP_HELPER_PROXY_PORT 12839
+#define NP_HELPER_PORT       12840
+#define NP_HELPER_PROXY_PORT 12841
 #define NP_PROXY_SLOTS       8
 #define NP_HELPER_LOG        "/data/nextport/bgft_helper.log"
 
@@ -1337,6 +1337,62 @@ static void spawn_cleanup_bg(int mode, const char *data_dir) {
     }
 }
 
+static int read_latest_game_log(const char *data_dir, char *out, size_t cap) {
+    if (!is_safe_data_name(data_dir) || !out || cap < 64) return 0;
+    char ldir[256];
+    snprintf(ldir, sizeof(ldir), "/data/%s/logs", data_dir);
+    DIR *d = opendir(ldir);
+    if (!d) return 0;
+
+    char best_path[512] = {0};
+    time_t best_mt = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.') continue;
+        size_t nlen = strlen(e->d_name);
+        if (nlen < 5 || strcasecmp(e->d_name + nlen - 4, ".log") != 0) continue;
+        char full[512];
+        int n = snprintf(full, sizeof(full), "%s/%s", ldir, e->d_name);
+        if (n <= 0 || (size_t)n >= sizeof(full)) continue;
+        struct stat st;
+        if (stat(full, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+            if (!best_path[0] || st.st_mtime >= best_mt) {
+                best_mt = st.st_mtime;
+                strncpy(best_path, full, sizeof(best_path) - 1);
+            }
+        }
+    }
+    closedir(d);
+    if (!best_path[0]) return 0;
+
+    FILE *f = fopen(best_path, "rb");
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    if (sz <= 0) { fclose(f); return 0; }
+    size_t max_out = cap - 1;
+    size_t total_written = 0;
+    if ((size_t)sz <= max_out) {
+        fseek(f, 0, SEEK_SET);
+        total_written = fread(out, 1, (size_t)sz, f);
+    } else {
+        /* Include first 700 bytes (boot header/env) + last ~2800 bytes (crash/exit tail) */
+        size_t head_n = 700;
+        const char *sep = "\n--- [LOG TAIL] ---\n";
+        size_t sep_n = strlen(sep);
+        size_t tail_n = (max_out > head_n + sep_n + 256) ? (max_out - head_n - sep_n) : (max_out / 2);
+        fseek(f, 0, SEEK_SET);
+        size_t h = fread(out, 1, head_n, f);
+        memcpy(out + h, sep, sep_n);
+        fseek(f, sz - (long)tail_n, SEEK_SET);
+        size_t t = fread(out + h + sep_n, 1, tail_n, f);
+        total_written = h + sep_n + t;
+    }
+    fclose(f);
+    out[total_written] = '\0';
+    return (int)total_written;
+}
+
 static void handle_client(int cfd) {
     struct timeval tv = { 5, 0 };
     (void)setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
@@ -1548,6 +1604,68 @@ static void handle_client(int cfd) {
         } else {
             free(job);
             send_reply(cfd, "ERR THREAD\n");
+        }
+        return;
+    }
+
+    if (strncmp(buf, "READ_LOG|", 9) == 0) {
+        const char *dd = buf + 9;
+        if (!is_safe_data_name(dd)) {
+            send_reply(cfd, "ERR BAD_DIR\n");
+            return;
+        }
+        char *ltxt = (char *)malloc(3600);
+        if (!ltxt) { send_reply(cfd, "ERR OOM\n"); return; }
+        int got = read_latest_game_log(dd, ltxt, 3550);
+        if (got > 0) {
+            send_reply(cfd, "OK\n");
+            (void)send_all_fd(cfd, ltxt, (size_t)got);
+        } else {
+            send_reply(cfd, "NONE\n");
+        }
+        free(ltxt);
+        return;
+    }
+
+    if (strncmp(buf, "REPAIR|", 7) == 0) {
+        const char *dd = buf + 7;
+        if (!is_safe_data_name(dd)) {
+            send_reply(cfd, "ERR BAD_DIR\n");
+            return;
+        }
+        spawn_cleanup_bg(1, dd);
+        char lbuf[160];
+        snprintf(lbuf, sizeof(lbuf), "REPAIR dir=%s QUEUED", dd);
+        log_line(lbuf);
+        send_reply(cfd, "OK REPAIRED\n");
+        return;
+    }
+
+    if (strncmp(buf, "SAFE_DXVK|", 10) == 0) {
+        const char *dd = buf + 10;
+        if (!is_safe_data_name(dd)) {
+            send_reply(cfd, "ERR BAD_DIR\n");
+            return;
+        }
+        char dirp[256], confp[300];
+        snprintf(dirp, sizeof(dirp), "/data/%s", dd);
+        mkdir(dirp, 0777);
+        snprintf(confp, sizeof(confp), "/data/%s/cache", dd);
+        rm_rf_safe(confp, 0);
+        snprintf(confp, sizeof(confp), "/data/%s/dxvk.conf", dd);
+        FILE *f = fopen(confp, "wb");
+        if (f) {
+            const char *safe_cfg =
+                "# NextPort Store Safe DXVK Mode\n"
+                "dxvk.numCompilerThreads = 2\n"
+                "dxvk.enableAsync = True\n"
+                "d3d9.maxFrameLatency = 2\n"
+                "d3d11.maxFrameLatency = 2\n";
+            fwrite(safe_cfg, 1, strlen(safe_cfg), f);
+            fclose(f);
+            send_reply(cfd, "OK SAFE_DXVK\n");
+        } else {
+            send_reply(cfd, "ERR WRITE\n");
         }
         return;
     }

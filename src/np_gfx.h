@@ -29,6 +29,7 @@ void np_gfx_draw_img_rounded(const NpImage *img, int dx, int dy, int dw, int dh,
 /* Crisp FreeType text rendering */
 int  np_text_measure(const char *text, int px_size, bool bold);
 void np_text_draw(int x, int y, const char *text, int px_size, bool bold, uint32_t col);
+void np_text_set_clip_x(int x0, int x1, int fade_px);
 void np_text_draw_clipped(int x, int y, int max_w, const char *text, int px_size, bool bold, uint32_t col);
 void np_text_draw_wrapped(int x, int y, int max_w, int max_lines, const char *text, int px_size, bool bold, uint32_t col);
 

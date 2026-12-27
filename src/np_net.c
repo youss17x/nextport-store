@@ -185,7 +185,7 @@ static int load_sysmod_handle(uint16_t id, const char *sprx_path) {
 static int  g_in_sandbox = -1;
 static char g_sandbox_word[64] = {0};
 
-#define NP_BGFT_HELPER_PORT 12838
+#define NP_BGFT_HELPER_PORT 12840
 #define NP_ELFLDR_PORT      9021
 
 static int  g_helper_ready = 0;
@@ -1338,6 +1338,243 @@ bool np_uninstall_game(const char *title_id, int mode, const char *data_dir, cha
     return false;
 }
 
+typedef struct {
+    uint64_t size;
+    char     version_str[0x1C];
+    uint32_t version;
+    uint64_t pad;
+} NpProsperoSwVer;
+
+extern int sceKernelGetProsperoSystemSwVersion(NpProsperoSwVer *out);
+
+void np_get_ps5_fw(char *out, size_t cap) {
+    if (!out || cap < 8) return;
+    out[0] = '\0';
+    NpProsperoSwVer sw;
+    memset(&sw, 0, sizeof(sw));
+    sw.size = sizeof(sw);
+    if (sceKernelGetProsperoSystemSwVersion(&sw) == 0 && sw.version_str[0]) {
+        /* Format e.g. "13.600.000-00.00.00.0.0" -> "13.60" */
+        int dots = 0, after_dot = 0;
+        size_t j = 0;
+        for (size_t i = 0; sw.version_str[i] && j + 1 < cap; i++) {
+            char c = sw.version_str[i];
+            if (c == '.') {
+                dots++;
+                if (dots >= 2) break;
+            } else if (isdigit((unsigned char)c)) {
+                if (dots == 1) {
+                    after_dot++;
+                    if (after_dot > 2) break;
+                }
+            } else {
+                break;
+            }
+            out[j++] = c;
+        }
+        out[j] = '\0';
+    }
+    if (!out[0]) snprintf(out, cap, "Unknown");
+}
+
+bool np_read_game_log(const char *data_dir, char *out_buf, size_t out_cap) {
+    if (!out_buf || out_cap < 32) return false;
+    out_buf[0] = '\0';
+    if (!data_dir || !data_dir[0]) {
+        snprintf(out_buf, out_cap, "No log folder configured for this game.");
+        return false;
+    }
+    if (!np_bgft_helper_ping() && !np_bgft_helper_deploy_via_elfldr()) {
+        snprintf(out_buf, out_cap, "Background helper not running.");
+        return false;
+    }
+    char req[128];
+    int rlen = snprintf(req, sizeof(req), "READ_LOG|%s\n", data_dir);
+    char *resp = (char *)malloc(out_cap + 16);
+    if (!resp) return false;
+    bool ok = false;
+    if (rlen > 0 && tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rlen, resp, out_cap + 15)) {
+        if (strncmp(resp, "OK\n", 3) == 0) {
+            strncpy(out_buf, resp + 3, out_cap - 1);
+            out_buf[out_cap - 1] = '\0';
+            ok = true;
+        } else {
+            snprintf(out_buf, out_cap, "No crash log found in /data/%s/logs/ yet.\nLaunch the game once first to generate a log.", data_dir);
+        }
+    } else {
+        snprintf(out_buf, out_cap, "Could not read log from background helper.");
+    }
+    free(resp);
+    return ok;
+}
+
+bool np_repair_game(const char *data_dir, char *msg_buf, size_t msg_cap) {
+    if (!data_dir || !data_dir[0]) {
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "No data folder configured");
+        return false;
+    }
+    if (!np_bgft_helper_ping() && !np_bgft_helper_deploy_via_elfldr()) {
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Background helper not ready");
+        return false;
+    }
+    char req[128], resp[96];
+    int rlen = snprintf(req, sizeof(req), "REPAIR|%s\n", data_dir);
+    if (rlen > 0 && tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rlen, resp, sizeof(resp)) &&
+        strncmp(resp, "OK", 2) == 0) {
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Game prefix & cache repaired (saves kept)!");
+        return true;
+    }
+    if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Repair failed");
+    return false;
+}
+
+bool np_enable_safe_dxvk(const char *data_dir, char *msg_buf, size_t msg_cap) {
+    if (!data_dir || !data_dir[0]) {
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "No data folder configured");
+        return false;
+    }
+    if (!np_bgft_helper_ping() && !np_bgft_helper_deploy_via_elfldr()) {
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Background helper not ready");
+        return false;
+    }
+    char req[128], resp[96];
+    int rlen = snprintf(req, sizeof(req), "SAFE_DXVK|%s\n", data_dir);
+    if (rlen > 0 && tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rlen, resp, sizeof(resp)) &&
+        strncmp(resp, "OK", 2) == 0) {
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Safe DXVK Mode enabled! Try launching the game.");
+        return true;
+    }
+    if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Could not enable Safe DXVK Mode");
+    return false;
+}
+
+static size_t json_escape_str(const char *src, char *dst, size_t cap) {
+    size_t j = 0;
+    if (!src) { if (cap) dst[0] = '\0'; return 0; }
+    for (size_t i = 0; src[i] && j + 6 < cap; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '"' || c == '\\') { dst[j++] = '\\'; dst[j++] = (char)c; }
+        else if (c == '\n') { dst[j++] = '\\'; dst[j++] = 'n'; }
+        else if (c == '\r') { /* skip */ }
+        else if (c == '\t') { dst[j++] = ' '; }
+        else if (c >= 0x20 && c < 0x7F) { dst[j++] = (char)c; }
+    }
+    dst[j] = '\0';
+    return j;
+}
+
+bool np_send_crash_report(const NpGame *game, const char *ps5_fw, const char *log_txt,
+                          char *msg_buf, size_t msg_cap) {
+    if (!game) return false;
+    char *esc_title = (char *)malloc(256);
+    char *esc_log = (char *)malloc(8192);
+    char *body = (char *)malloc(10240);
+    if (!esc_title || !esc_log || !body) {
+        free(esc_title); free(esc_log); free(body);
+        return false;
+    }
+    json_escape_str(game->title, esc_title, 256);
+    json_escape_str(log_txt ? log_txt : "", esc_log, 8000);
+    snprintf(body, 10240,
+             "{\"game_id\":\"%s\",\"game_title\":\"%s\",\"game_ver\":\"%s\","
+             "\"ps5_fw\":\"%s\",\"store_ver\":\"%s\",\"log\":\"%s\"}",
+             game->id, esc_title,
+             game->installed_ver[0] ? game->installed_ver : game->version,
+             (ps5_fw && ps5_fw[0]) ? ps5_fw : "unknown",
+             NP_APP_VERSION, esc_log);
+    free(esc_title);
+    free(esc_log);
+
+    uint8_t *resp = NULL;
+    size_t rlen = 0;
+    int status = 0;
+    bool ok = http2_req_mem("POST", "https://" NP_WORKER_HOST "/report",
+                            "Content-Type", "application/json", body, strlen(body), &resp, &rlen, &status);
+    free(body);
+
+    if (ok && resp && status == 200) {
+        int gh_num = (int)json_get_u64((const char *)resp, (const char *)resp + rlen, "github_issue");
+        bool saved_only = (strstr((const char *)resp, "\"saved_only\":true") != NULL);
+        if (msg_buf && msg_cap) {
+            if (gh_num > 0) snprintf(msg_buf, msg_cap, "Report sent! GitHub Issue #%d", gh_num);
+            else if (saved_only) snprintf(msg_buf, msg_cap, "Log saved (no crash detected in log)");
+            else snprintf(msg_buf, msg_cap, "Crash report sent to NextPort server!");
+        }
+        free(resp);
+        return true;
+    }
+    if (msg_buf && msg_cap) {
+        char srv_err[144] = {0};
+        if (resp && rlen > 0 &&
+            json_get_str((const char *)resp, (const char *)resp + rlen, "error", srv_err, sizeof(srv_err)) &&
+            srv_err[0]) {
+            snprintf(msg_buf, msg_cap, "%s", srv_err);
+        } else if (status == 429) {
+            snprintf(msg_buf, msg_cap, "Report limit reached — try again later");
+        } else if (status > 0) {
+            snprintf(msg_buf, msg_cap, "Report failed (HTTP %d)", status);
+        } else {
+            snprintf(msg_buf, msg_cap, "Report failed (offline)");
+        }
+    }
+    free(resp);
+    return false;
+}
+
+static size_t read_file_tail_safe(const char *path, char *out, size_t cap) {
+    if (!path || !out || cap < 16) return 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    if (sz <= 0) { fclose(f); return 0; }
+    size_t want = cap - 1;
+    if ((long)want > sz) want = (size_t)sz;
+    fseek(f, sz - (long)want, SEEK_SET);
+    size_t rn = fread(out, 1, want, f);
+    fclose(f);
+    out[rn] = '\0';
+    /* Strip any legacy '?k=...' lines just in case an older v1.0.0 log exists */
+    char *kp = out;
+    while ((kp = strstr(kp, "?k=")) != NULL) {
+        char *sp = kp;
+        while (*sp && *sp != ' ' && *sp != '\n' && *sp != '\r') *sp++ = '*';
+    }
+    return rn;
+}
+
+bool np_send_store_log_report(const char *ps5_fw, const NpNetDiag *diag,
+                              char *msg_buf, size_t msg_cap) {
+    char *combined = (char *)malloc(4096);
+    if (!combined) return false;
+    int off = snprintf(combined, 4096,
+                       "=== Network Diagnostics ===\n"
+                       "Primary Server: %s (HTTP %d, %d ms)\n"
+                       "Fallback Mirror: %s (HTTP %d, %d ms)\n"
+                       "Background Helper: %s\n\n"
+                       "=== bgft_helper.log (tail) ===\n",
+                       (diag && diag->cf_ok) ? "OK" : "FAIL", diag ? diag->cf_status : 0, diag ? diag->cf_ms : 0,
+                       (diag && diag->mirror_ok) ? "OK" : "FAIL", diag ? diag->mirror_status : 0, diag ? diag->mirror_ms : 0,
+                       (diag && diag->helper_ok) ? "READY" : "NOT RUNNING");
+    if (off < 0) off = 0;
+    if ((size_t)off < 2200) {
+        off += (int)read_file_tail_safe(NP_DATA_DIR "/bgft_helper.log", combined + off, 2200 - (size_t)off);
+    }
+    off += snprintf(combined + off, 4096 - (size_t)off, "\n=== bgft.log (tail) ===\n");
+    if ((size_t)off < 3950) {
+        off += (int)read_file_tail_safe(NP_DATA_DIR "/bgft.log", combined + off, 4096 - (size_t)off);
+    }
+
+    NpGame pseudo;
+    memset(&pseudo, 0, sizeof(pseudo));
+    strcpy(pseudo.id, "PPSA13099");
+    strcpy(pseudo.title, "NextPort Store (Download/Network Log)");
+    strcpy(pseudo.version, NP_APP_VERSION);
+    bool ok = np_send_crash_report(&pseudo, ps5_fw, combined, msg_buf, msg_cap);
+    free(combined);
+    return ok;
+}
+
 static long long monotonic_ms_now(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -2347,6 +2584,7 @@ static void parse_catalog_json(NpApp *app, const char *json) {
         json_get_str(obj_start, obj_end, "description", g->description, sizeof(g->description));
         json_get_str(obj_start, obj_end, "features", g->features, sizeof(g->features));
         json_get_str(obj_start, obj_end, "changelog", g->changelog, sizeof(g->changelog));
+        json_get_str(obj_start, obj_end, "fw_note", g->fw_note, sizeof(g->fw_note));
         json_get_str(obj_start, obj_end, "data_dir", g->data_dir, sizeof(g->data_dir));
         json_get_str(obj_start, obj_end, "pkg_url", g->pkg_url, sizeof(g->pkg_url));
         json_get_str(obj_start, obj_end, "patch_url", g->patch_url, sizeof(g->patch_url));
@@ -2354,6 +2592,17 @@ static void parse_catalog_json(NpApp *app, const char *json) {
         json_get_str(obj_start, obj_end, "patch_size", g->patch_size, sizeof(g->patch_size));
         json_get_str(obj_start, obj_end, "icon_url", g->icon_url, sizeof(g->icon_url));
         json_get_str(obj_start, obj_end, "bg_url", g->bg_url, sizeof(g->bg_url));
+        g->coming_soon = (!g->pkg_url[0]);
+        {
+            const char *cs = strstr(obj_start, "\"coming_soon\"");
+            if (cs && cs < obj_end) {
+                const char *col = strchr(cs, ':');
+                if (col && col < obj_end) {
+                    const char *v = skip_ws(col + 1);
+                    if (strncmp(v, "true", 4) == 0) g->coming_soon = true;
+                }
+            }
+        }
 
         if (!g->version[0]) strcpy(g->version, "1.0.0");
         if (!g->category[0]) strcpy(g->category, "Action");
@@ -2505,6 +2754,34 @@ static void maybe_clear_art_cache(const char *json, size_t len) {
 
 bool np_fetch_catalog(NpApp *app) {
     app->catalog_http_status = 0;
+
+    /* Optional local preview override (/data/nextport/catalog_test.json) for testing upcoming games on PS5 */
+    {
+        FILE *tf = fopen(NP_DATA_DIR "/catalog_test.json", "rb");
+        if (tf) {
+            fseek(tf, 0, SEEK_END);
+            long tsz = ftell(tf);
+            fseek(tf, 0, SEEK_SET);
+            if (tsz > 10 && tsz < 2 * 1024 * 1024) {
+                char *tbuf = (char *)malloc((size_t)tsz + 1);
+                if (tbuf) {
+                    size_t rn = fread(tbuf, 1, (size_t)tsz, tf);
+                    tbuf[rn] = '\0';
+                    parse_catalog_json(app, tbuf);
+                    free(tbuf);
+                    fclose(tf);
+                    if (app->game_count > 0) {
+                        app->online_ok = true;
+                        snprintf(app->net_status, sizeof(app->net_status), "Preview  |  %d Games", app->game_count);
+                        return true;
+                    }
+                    tf = NULL;
+                }
+            }
+            if (tf) fclose(tf);
+        }
+    }
+
     const char *urls[4] = {
         app->catalog_url,
         app->backup_url,

@@ -778,4 +778,182 @@ static inline const NpLangManage *np_lang_manage_get(int choice, int ps5_sys_lan
     return &k_lang_manage[idx];
 }
 
+typedef struct {
+    const char *badge_news;
+    const char *badge_soon;
+    const char *badge_coming_soon;
+    const char *lbl_coming_soon;
+    const char *toast_coming_soon;
+    const char *opt_send_report;
+    const char *opt_sending_report;
+    const char *opt_send_report_sub;
+    const char *opt_repair;
+    const char *opt_repair_sub;
+    const char *opt_safe_dxvk;
+    const char *opt_safe_dxvk_sub;
+    const char *btn_send_dl_log;
+    const char *btn_sending;
+    const char *toast_no_log;
+    const char *toast_sending;
+} NpLangV6;
+
+static const NpLangV6 k_lang_v6[NP_LANG_STR_COUNT] = {
+    /* 0 -> EN */
+    { "NEWS", "SOON", "COMING SOON", "Coming Soon", "Coming Soon to NextPort Store!",
+      "Send Crash Report", "Sending Crash Report...",
+      "Only use if this game crashed or failed to launch (sends log + PS5 FW)",
+      "Repair Game (Reset Prefix & Cache — Keep Saves)",
+      "Clears shader cache, logs & Wine registry while keeping all save files intact",
+      "Enable Safe DXVK Mode (Compatibility Fix)",
+      "Writes low-overhead dxvk.conf (2 threads, async) to fix boot crashes on 14.x",
+      "Send DL Log", "Sending...",
+      "Launch the game once first to generate a log", "Sending crash report..." },
+    /* 1 -> DE */
+    { "NEU", "BALD", "DEMNÄCHST", "Demnächst", "Bald im NextPort Store verfügbar!",
+      "Absturzbericht senden", "Sende Bericht...",
+      "Nur senden, wenn das Spiel abgestürzt ist oder nicht startet (Log + PS5 FW)",
+      "Spiel reparieren (Prefix & Cache — Saves behalten)",
+      "Löscht Shader-Cache, Logs & Wine-Registry, behält alle Spielstände",
+      "Sicheren DXVK-Modus aktivieren (Kompatibilität)",
+      "Erstellt leichte dxvk.conf (2 Threads, Async) gegen Startabstürze",
+      "DL-Log senden", "Sende...",
+      "Starte das Spiel zuerst einmal, um ein Log zu erstellen", "Sende Absturzbericht..." },
+    /* 2 -> ES */
+    { "NOTICIAS", "PRONTO", "PRÓXIMAMENTE", "Próximamente", "¡Próximamente en NextPort Store!",
+      "Enviar informe de error", "Enviando informe...",
+      "Usar solo si el juego falló o no inicia (envía log + FW de PS5)",
+      "Reparar juego (Restablecer Prefix y caché — Sin borrar partidas)",
+      "Borra caché de shaders, logs y registro Wine manteniendo las partidas",
+      "Activar modo DXVK seguro (Compatibilidad)",
+      "Crea dxvk.conf ligero (2 hilos, async) para corregir cierres al iniciar",
+      "Enviar log DL", "Enviando...",
+      "Inicia el juego una vez primero para generar un log", "Enviando informe de error..." },
+    /* 3 -> FR */
+    { "ACTU", "BIENTÔT", "BIENTÔT", "Bientôt", "Bientôt disponible sur NextPort Store !",
+      "Envoyer un rapport de crash", "Envoi du rapport...",
+      "Uniquement si le jeu plante ou ne se lance pas (envoie le log + FW PS5)",
+      "Réparer le jeu (Réinitialiser Prefix & Cache — Garder sauvegardes)",
+      "Efface le cache shaders, les logs et Wine tout en gardant vos sauvegardes",
+      "Activer le mode DXVK sûr (Compatibilité)",
+      "Crée un dxvk.conf léger (2 threads, async) pour corriger les plantages",
+      "Envoyer log DL", "Envoi...",
+      "Lancez le jeu une première fois pour générer un log", "Envoi du rapport de crash..." },
+    /* 4 -> IT */
+    { "NOVITÀ", "PRESTO", "IN ARRIVO", "In arrivo", "In arrivo su NextPort Store!",
+      "Invia report crash", "Invio report...",
+      "Usa solo se il gioco va in crash o non si avvia (invia log + FW PS5)",
+      "Ripara gioco (Reset Prefix e Cache — Mantieni salvataggi)",
+      "Pulisce cache shader, log e registro Wine mantenendo i salvataggi intatti",
+      "Attiva modalità DXVK sicura (Compatibilità)",
+      "Scrive dxvk.conf leggero (2 thread, async) per risolvere i crash all'avvio",
+      "Invia log DL", "Invio...",
+      "Avvia prima il gioco una volta per generare un log", "Invio report crash..." },
+    /* 5 -> NL */
+    { "NIEUWS", "BINNENKORT", "BINNENKORT", "Binnenkort", "Binnenkort in NextPort Store!",
+      "Crashrapport verzenden", "Verzenden...",
+      "Alleen gebruiken als het spel crasht of niet start (stuurt log + PS5 FW)",
+      "Spel repareren (Reset Prefix & Cache — Behoud saves)",
+      "Wist shadercache, logs en Wine-register terwijl saves behouden blijven",
+      "Veilige DXVK-modus inschakelen (Compatibiliteit)",
+      "Schrijft lichte dxvk.conf (2 threads, async) tegen opstartcrashes",
+      "DL-log sturen", "Verzenden...",
+      "Start het spel eerst één keer om een log te maken", "Crashrapport verzenden..." },
+    /* 6 -> PL */
+    { "NEWSY", "WKRÓTCE", "WKRÓTCE", "Wkrótce", "Wkrótce w NextPort Store!",
+      "Wyślij raport błędu", "Wysyłanie raportu...",
+      "Użyj tylko gdy gra się zawiesza lub nie uruchamia (wysyła log + PS5 FW)",
+      "Napraw grę (Reset Prefix i Cache — Zachowaj zapisy)",
+      "Czyści cache shaderów, logi i rejestr Wine z zachowaniem zapisów",
+      "Włącz bezpieczny tryb DXVK (Zgodność)",
+      "Tworzy lekki dxvk.conf (2 wątki, async), aby naprawić błędy startu",
+      "Wyślij log DL", "Wysyłanie...",
+      "Uruchom najpierw grę raz, aby wygenerować log", "Wysyłanie raportu błędu..." },
+    /* 7 -> PT-BR */
+    { "NOVIDADES", "EM BREVE", "EM BREVE", "Em breve", "Em breve na NextPort Store!",
+      "Enviar relatório de erro", "Enviando relatório...",
+      "Use apenas se o jogo travou ou não abre (envia log + FW do PS5)",
+      "Reparar jogo (Resetar Prefix e Cache — Manter saves)",
+      "Limpa cache de shaders, logs e registro Wine mantendo todos os saves",
+      "Ativar modo DXVK seguro (Compatibilidade)",
+      "Grava dxvk.conf leve (2 threads, async) para corrigir falhas ao iniciar",
+      "Enviar log DL", "Enviando...",
+      "Inicie o jogo uma vez primeiro para gerar um log", "Enviando relatório de erro..." },
+    /* 8 -> PT-PT */
+    { "NOVIDADES", "BREVE", "EM BREVE", "Em breve", "Em breve na NextPort Store!",
+      "Enviar relatório de erro", "A enviar relatório...",
+      "Use apenas se o jogo falhar ou não iniciar (envia registo + FW PS5)",
+      "Reparar jogo (Repor Prefix e Cache — Manter gravações)",
+      "Limpa cache de shaders, registos e Wine mantendo as gravações intactas",
+      "Ativar modo DXVK seguro (Compatibilidade)",
+      "Cria dxvk.conf leve (2 threads, async) para corrigir falhas no arranque",
+      "Enviar log DL", "A enviar...",
+      "Inicie o jogo uma vez primeiro para gerar um registo", "A enviar relatório..." },
+    /* 9 -> RU */
+    { "НОВОСТИ", "СКОРО", "СКОРО", "Скоро", "Скоро в NextPort Store!",
+      "Отправить отчёт о сбое", "Отправка отчёта...",
+      "Только если игра вылетает или не запускается (лог + прошивка PS5)",
+      "Починить игру (Сброс Prefix и кэша — Сейвы целы)",
+      "Очищает кэш шейдеров, логи и реестр Wine без удаления сохранений",
+      "Включить безопасный DXVK (Совместимость)",
+      "Создаёт лёгкий dxvk.conf (2 потока, async) от вылетов при запуске",
+      "Отправить лог", "Отправка...",
+      "Сначала запустите игру один раз для создания лога", "Отправка отчёта о сбое..." },
+    /* 10 -> TR */
+    { "HABERLER", "YAKINDA", "YAKINDA", "Yakında", "Yakında NextPort Store'da!",
+      "Çökme Raporu Gönder", "Rapor Gönderiliyor...",
+      "Yalnızca oyun çökerse veya açılmazsa kullanın (log + PS5 FW gönderir)",
+      "Oyunu Onar (Prefix ve Önbellek Sıfırla — Kayıtlar Kalır)",
+      "Shader önbelleğini, logları ve Wine ayarlarını sıfırlar, kayıtları korur",
+      "Güvenli DXVK Modunu Aç (Uyumluluk)",
+      "Başlangıç çökmelerini çözmek için hafif dxvk.conf (2 iş parçacığı) yazar",
+      "DL Log Gönder", "Gönderiliyor...",
+      "Log oluşturmak için önce oyunu bir kez başlatın", "Çökme raporu gönderiliyor..." },
+    /* 11 -> AR */
+    { "أخبار", "قريباً", "قريباً", "قريباً", "قريباً في متجر NextPort!",
+      "إرسال تقرير عطل", "جاري إرسال التقرير...",
+      "استخدمه فقط إذا تعطلت اللعبة أو لم تقلع (يرسل اللوق + إصدار PS5)",
+      "إصلاح اللعبة (تصفير الكاش والبيئة مع حفظ التخزينات)",
+      "يمسح كاش الشيدر والسجلات وإعدادات Wine مع الحفاظ على التخزينات سليمة",
+      "تفعيل وضع DXVK الآمن (حل مشاكل التوافق)",
+      "ينشئ ملف dxvk.conf خفيفاً لحل مشاكل الإقلاع على إصدارات النظام",
+      "إرسال لوق التحميل", "جاري الإرسال...",
+      "شغّل اللعبة مرة واحدة أولاً لتوليد ملف اللوق", "جاري إرسال تقرير العطل..." },
+    /* 12 -> FA */
+    { "اخبار", "به‌زودی", "به‌زودی", "به‌زودی", "به‌زودی در NextPort Store!",
+      "ارسال گزارش خطا", "در حال ارسال گزارش...",
+      "فقط در صورت کرش یا اجرا نشدن بازی استفاده کنید (لاگ + نسخه PS5)",
+      "تعمیر بازی (ریست کش و Prefix — حفظ سیوها)",
+      "کش شیدر، لاگ‌ها و تنظیمات Wine را پاک می‌کند و سیوها دست‌نخورده می‌مانند",
+      "فعال‌سازی حالت امن DXVK (رفع خطای اجرا)",
+      "فایل سبک dxvk.conf برای رفع کرش هنگام اجرا ایجاد می‌کند",
+      "ارسال لاگ دانلود", "در حال ارسال...",
+      "ابتدا بازی را یک بار اجرا کنید تا لاگ ساخته شود", "در حال ارسال گزارش خطا..." },
+    /* 13 -> ID */
+    { "BERITA", "SEGERA", "SEGERA HADIR", "Segera Hadir", "Segera hadir di NextPort Store!",
+      "Kirim Laporan Crash", "Mengirim Laporan...",
+      "Gunakan hanya jika game crash atau gagal dibuka (kirim log + FW PS5)",
+      "Perbaiki Game (Reset Prefix & Cache — Simpan Save)",
+      "Menghapus cache shader, log & Wine tanpa menghapus file save",
+      "Aktifkan Mode DXVK Aman (Kompatibilitas)",
+      "Menulis dxvk.conf ringan (2 thread, async) untuk mengatasi crash awal",
+      "Kirim Log DL", "Mengirim...",
+      "Jalankan game sekali terlebih dahulu untuk membuat log", "Mengirim laporan crash..." },
+    /* 14 -> UR */
+    { "خبریں", "جلد", "جلد آ رہا ہے", "جلد آ رہا ہے", "جلد NextPort Store میں دستیاب ہوگا!",
+      "کریش رپورٹ بھیجیں", "رپورٹ بھیجی جا رہی ہے...",
+      "صرف تب استعمال کریں جب گیم کریش ہو یا نہ چلے (لاگ + PS5 FW)",
+      "گیم مرمت کریں (کیش ری سیٹ — سیو محفوظ)",
+      "شیڈر کیش، لاگز اور Wine ری سیٹ کرتا ہے اور سیو محفوظ رکھتا ہے",
+      "محفوظ DXVK موڈ فعال کریں (مطابقت)",
+      "شروع میں کریش حل کرنے کے لیے ہلکا dxvk.conf بناتا ہے",
+      "DL لاگ بھیجیں", "بھیجا جا رہا ہے...",
+      "لاگ بنانے کے لیے پہلے گیم کو ایک بار چلائیں", "کریش رپورٹ بھیجی جا رہی ہے..." }
+};
+
+static inline const NpLangV6 *np_lang_v6_get(int choice, int ps5_sys_lang) {
+    int idx = (choice <= 0) ? np_lang_from_ps5_sys(ps5_sys_lang) : (choice - 1);
+    if (idx < 0 || idx >= NP_LANG_STR_COUNT) idx = 0;
+    return &k_lang_v6[idx];
+}
+
 #endif /* NP_LANG_H */

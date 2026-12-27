@@ -1,8 +1,23 @@
 {
   "store_name": "NextPort Store",
   "subtitle": "PS5 Native Ports Collection",
-  "art_version": 5,
+  "art_version": 6,
   "games": [
+    {
+      "id": "PPSA27027",
+      "title": "SP Football Life 27",
+      "version": "Soon",
+      "category": "Sports",
+      "size": "TBA",
+      "size_bytes": 0,
+      "coming_soon": true,
+      "features": "Upcoming PS5 Port | Next-Gen Football Mod & DualSense Support | 4K 60 FPS",
+      "description": "SmokePatch Football Life 27 ported natively for PS5 with full DualSense haptics, adaptive triggers, and updated 2026/27 squads.",
+      "changelog": "COMING SOON: In active development for NextPort Store | Full DualSense haptics, triggers & PS5 UI icons | Updated 2026/27 season kits, faces & stadiums",
+      "pkg_url": "",
+      "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA27027_icon.jpg",
+      "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA27027_bg.jpg"
+    },
     {
       "id": "PPSA13023",
       "title": "PES 2013",
@@ -72,13 +87,13 @@
       "size_bytes": 4728390836,
       "features": "Atmospheric Metroidvania | Hand-Painted Art & Orchestral Score | 4K 60 FPS",
       "description": "Journey through the dying forest of Nibel as a young guardian spirit in a deeply emotional platform-adventure featuring DualSense haptics and speaker audio.",
-      "changelog": "v1.0.0: Direct-boot 4K/1080p @ 60 FPS DXVK + DualSense UI prompts (menus & gameplay) | Astro Bot-style DualSense: Speaker SFX, haptics, Ethereal Cyan Light Bar & Triggers | v1.01 Update (110 MB): Fixed PS5 launch crash (added missing runtime module) | Auto-installs as native PS5 delta update",
       "pkg_url": "https://nextport-dl.a-fzc17.workers.dev/Ori%20and%20the%20Blind%20Forest%20Definitive%20Edition%20-%20PPSA13018%20-%20v1.0.0.pkg",
       "patch_url": "https://nextport-dl.a-fzc17.workers.dev/UPDATE_UP0000-PPSA13018_00-ORIBLINDFOREST00-A0101-V0101.pkg",
       "patch_version": "1.01",
       "patch_size": "110 MB",
       "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13018_icon.jpg",
       "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13018_bg.jpg",
+      "changelog": "v1.0.0: Direct-boot 4K/1080p @ 60 FPS DXVK + DualSense UI prompts (menus & gameplay) | Astro Bot-style DualSense: Speaker SFX, haptics, Ethereal Cyan Light Bar & Triggers | v1.01 Update (110 MB): Fixed PS5 launch crash (added missing runtime module) | Auto-installs as native PS5 delta update",
       "data_dir": "oride"
     },
     {
@@ -156,5 +171,6 @@
       "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/4K @ 60 FPS via DXVK) | Integrated FIFA 13 Mod Pack (updated patches, cards & custom audio) | Native DualSense button mapping, stamina Adaptive Triggers & Light Bar | Pre-configured fifasetup.ini & zero launcher UI",
       "data_dir": "fifa13"
     }
-  ]
+  ],
+  "banner": "SP Football Life 27 coming soon to NextPort Store! Join t.me/NextPortPS5 for updates & support"
 }

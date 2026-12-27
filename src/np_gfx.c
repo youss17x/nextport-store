@@ -157,7 +157,7 @@ static inline uint32_t sample_bilinear(const NpImage *img, float fx, float fy) {
     return (a << 24) | (b << 16) | (g << 8) | r;
 }
 
-static inline void put_pixel_blend(int x, int y, uint32_t col) {
+static inline void __attribute__((unused)) put_pixel_blend(int x, int y, uint32_t col) {
     if ((unsigned)x >= NP_SCREEN_W || (unsigned)y >= NP_SCREEN_H) return;
     uint32_t *p = &g_backbuf[y * NP_SCREEN_W + x];
     *p = blend_pixel(*p, col);
@@ -1116,6 +1116,19 @@ int np_text_measure(const char *text, int px_size, bool bold) {
     return w;
 }
 
+static int g_text_clip_x0 = 0;
+static int g_text_clip_x1 = NP_SCREEN_W;
+static int g_text_clip_fade = 0;
+
+void np_text_set_clip_x(int x0, int x1, int fade_px) {
+    if (x0 < 0) x0 = 0;
+    if (x1 > NP_SCREEN_W) x1 = NP_SCREEN_W;
+    if (x1 <= x0) { g_text_clip_x0 = 0; g_text_clip_x1 = NP_SCREEN_W; g_text_clip_fade = 0; return; }
+    g_text_clip_x0 = x0;
+    g_text_clip_x1 = x1;
+    g_text_clip_fade = fade_px > 0 ? fade_px : 0;
+}
+
 void np_text_draw(int x, int y, const char *text, int px_size, bool bold, uint32_t col) {
     if (!text) return;
     uint32_t vis[256];
@@ -1138,10 +1151,16 @@ void np_text_draw(int x, int y, const char *text, int px_size, bool bold, uint32
                 const uint8_t *arow = cg->alpha + r * cg->w;
                 for (int c = 0; c < cg->w; c++) {
                     int px = gx + c;
-                    if ((unsigned)px >= NP_SCREEN_W) continue;
+                    if (px < g_text_clip_x0 || px >= g_text_clip_x1) continue;
                     /* Exact linear FreeType coverage for razor-sharp, halo-free text */
                     uint32_t ga = arow[c];
                     uint32_t a = (ga * base_a + 127) / 255;
+                    if (g_text_clip_fade > 0 && a > 0) {
+                        int dl = px - g_text_clip_x0;
+                        int dr = (g_text_clip_x1 - 1) - px;
+                        int dm = dl < dr ? dl : dr;
+                        if (dm < g_text_clip_fade) a = (a * (uint32_t)dm) / (uint32_t)g_text_clip_fade;
+                    }
                     if (a > 0) drow[px] = blend_pixel(drow[px], rgb | (a << 24));
                 }
             }
