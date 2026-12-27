@@ -89,8 +89,9 @@ echo "==> Converting to eboot.elf and signing eboot.bin (Prospero 0xEEF51454)"
     --magic 0xEEF51454
 chmod 755 "$OUT_APP/eboot.bin"
 
-echo "==> Building NextPort BGFT Helper payload (np_bgft_helper.elf) with ps5-payload-sdk v0.50 + mbedTLS 3.6.7"
-SDK_HELPER="/home/neymar/ps5-payload-sdk-v0.50/ps5-payload-sdk"
+echo "==> Building NextPort BGFT Helper payload (np_bgft_helper.elf) with ps5-payload-sdk (up to FW 14.42) + mbedTLS 3.6.7"
+SDK_HELPER="/home/neymar/ps5-payload-sdk-1442/ps5-payload-sdk"
+[ -d "$SDK_HELPER" ] || SDK_HELPER="/home/neymar/ps5-payload-sdk-v0.50/ps5-payload-sdk"
 [ -d "$SDK_HELPER" ] || SDK_HELPER="$SDK"
 MBED_INC="/home/neymar/projects/PC5/.build/mbedtls-3.6.7/include"
 MBED_CFG="/home/neymar/projects/PC5/title/pc5_mbedtls_config.h"
