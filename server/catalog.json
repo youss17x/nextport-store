@@ -28,9 +28,12 @@
       "features": "Classic Football | Online Multiplayer & Full DualSense UI | 2K/4K 60 FPS",
       "description": "Experience the legendary Pro Evolution Soccer 2013 with full 4K DualSense icons, native online play via ThirteenServer, custom World Cup playlist, and 60 FPS.",
       "pkg_url": "https://nextport-dl.a-fzc17.workers.dev/PES%202013%20-%20PPSA13023%20-%20v1.0.0.pkg",
+      "patch_url": "https://nextport-dl.a-fzc17.workers.dev/UPDATE_UP9000-PPSA13023_00-PES2013PS5NATIVE-A0101-V0101.pkg",
+      "patch_version": "1.01",
+      "patch_size": "126 MB",
       "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13023_icon.jpg",
       "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13023_bg.jpg",
-      "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/1440p/4K @ 60 FPS via Kitserver 13 HD4K) | Custom 4K DualSense UI & button icons pack (512x512 32-bit RGBA) | New custom Soundtracks & World Cup playlist | Gameplay-only Football DualSense haptics & adaptive triggers | Native Online Multiplayer via ThirteenServer",
+      "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/1440p/4K @ 60 FPS via Kitserver 13 HD4K) | Custom 4K DualSense UI & button icons pack (512x512 32-bit RGBA) | New custom Soundtracks & World Cup playlist | Gameplay-only Football DualSense haptics & adaptive triggers | Native Online Multiplayer via ThirteenServer | v1.01 Update (126 MB): Added full PS5 FW 14.23 / 14.40 / 14.42 support (updated elevation helper)",
       "data_dir": "pes2013"
     },
     {
