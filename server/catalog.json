@@ -61,7 +61,20 @@
       "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13020_icon.jpg",
       "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13020_bg.jpg",
       "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/1440p/4K @ 60 FPS High graphics) | Prince Face Enhancement mod + all bonus costumes unlocked | Real-time winmm hook: R2 trigger for Wall-Run/Climb, L2 for Water Freeze | DualSense Speaker ice/sand SFX, vibration & dynamic Sands/Water Light Bar",
-      "data_dir": "popfs"
+      "data_dir": "popfs",
+      "mods": [
+        {
+          "id": "popfs_arabic",
+          "name": "Arabic Translation (التعريب الكامل)",
+          "type": "Arabic",
+          "format": "pkg",
+          "version": "1.0",
+          "size": "153 MB",
+          "description": "Full Arabic menus & subtitles patch (set Subtitles to English in game Options)",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/ADDON_POPFS_ARABIC.pkg",
+          "install_dir": ""
+        }
+      ]
     },
     {
       "id": "PPSA13019",
