@@ -61,6 +61,11 @@ bool np_send_store_log_report(const char *ps5_fw, const NpNetDiag *diag,
 /* Run quick network & helper diagnostics (Cloudflare Worker, jsDelivr Mirror, BGFT Helper). */
 void np_run_net_diag(NpNetDiag *out);
 
+/* Install / Remove a game Mod (.pkg via BGFT or .zip extracted into /data/<game>/ with manifest). */
+bool np_install_mod(const NpGame *g, NpMod *m, char *msg_buf, size_t msg_cap);
+bool np_remove_mod(const NpGame *g, NpMod *m, char *msg_buf, size_t msg_cap);
+void np_refresh_game_mods_state(NpGame *g);
+
 /* Load/Save config.json and favorites.json */
 void np_load_config(NpApp *app);
 void np_save_config(const NpApp *app);

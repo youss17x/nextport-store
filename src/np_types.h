@@ -19,7 +19,7 @@
 #define NP_CACHE_CATALOG "/data/nextport/catalog_cache.json"
 
 /* Default online URLs (Cloudflare Worker primary + multi-CDN catalog fallback mirrors) */
-#define NP_APP_VERSION           "1.0.6"
+#define NP_APP_VERSION           "1.0.7"
 #define NP_DEFAULT_CATALOG_URL   "https://nextport-dl.a-fzc17.workers.dev/catalog.json"
 #define NP_DEFAULT_BACKUP_URL    "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/catalog.json"
 #define NP_DEFAULT_BACKUP_URL_2  "https://raw.githubusercontent.com/youss17x/nextport-store/main/server/catalog.json"
@@ -35,6 +35,21 @@ typedef struct {
     int w;
     int h;
 } NpImage;
+
+#define NP_MAX_MODS 8
+
+typedef struct {
+    char id[48];
+    char name[96];
+    char type[24];         /* Faces, Graphics, Audio, Gameplay, Patch */
+    char format[12];       /* "pkg" or "zip" */
+    char version[24];
+    char size_str[24];
+    char description[192];
+    char url[NP_MAX_URL];
+    char install_dir[160]; /* for "zip": e.g. /data/pes2013/mods/... */
+    bool installed;
+} NpMod;
 
 typedef struct {
     char id[32];            /* e.g. PPSA13020 */
@@ -63,6 +78,8 @@ typedef struct {
     bool bg_loaded;
     NpImage icon;
     NpImage bg;
+    NpMod mods[NP_MAX_MODS];
+    int mod_count;
 } NpGame;
 
 typedef enum {
@@ -103,7 +120,8 @@ typedef enum {
     NP_MODAL_DIAG,
     NP_MODAL_SEARCH,
     NP_MODAL_MANAGE,
-    NP_MODAL_LOG
+    NP_MODAL_LOG,
+    NP_MODAL_MODS
 } NpModal;
 
 #define NP_MAX_BGFT_TRACK 8
@@ -128,6 +146,8 @@ typedef struct {
     int          mirror_status;
     int          mirror_ms;
     bool         helper_ok;
+    bool         elfldr_ok;
+    bool         dpi_ok;
 } NpNetDiag;
 
 typedef struct {
@@ -203,6 +223,11 @@ typedef struct {
     char         log_status[160];
     bool         log_has_file;
     volatile int log_sending;
+
+    /* Mods & Add-ons modal state */
+    int          mod_sel;
+    volatile int mod_busy;
+    char         mod_status[160];
 
     /* Startup Update Notification & Mandatory Update Gate (driven by Cloudflare updates.json) */
     bool force_update_required;

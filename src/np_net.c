@@ -1551,11 +1551,15 @@ bool np_send_store_log_report(const char *ps5_fw, const NpNetDiag *diag,
                        "=== Network Diagnostics ===\n"
                        "Primary Server: %s (HTTP %d, %d ms)\n"
                        "Fallback Mirror: %s (HTTP %d, %d ms)\n"
-                       "Background Helper: %s\n\n"
+                       "Background Helper: %s\n"
+                       "ELF Loader (9021): %s\n"
+                       "etaHEN DPI v2 (12800): %s\n\n"
                        "=== bgft_helper.log (tail) ===\n",
                        (diag && diag->cf_ok) ? "OK" : "FAIL", diag ? diag->cf_status : 0, diag ? diag->cf_ms : 0,
                        (diag && diag->mirror_ok) ? "OK" : "FAIL", diag ? diag->mirror_status : 0, diag ? diag->mirror_ms : 0,
-                       (diag && diag->helper_ok) ? "READY" : "NOT RUNNING");
+                       (diag && diag->helper_ok) ? "READY" : "NOT RUNNING",
+                       (diag && diag->elfldr_ok) ? "READY" : "OFF",
+                       (diag && diag->dpi_ok) ? "READY" : "OFF");
     if (off < 0) off = 0;
     if ((size_t)off < 2200) {
         off += (int)read_file_tail_safe(NP_DATA_DIR "/bgft_helper.log", combined + off, 2200 - (size_t)off);
@@ -1581,12 +1585,32 @@ static long long monotonic_ms_now(void) {
     return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000LL);
 }
 
+static bool tcp_probe_local(uint16_t port) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+    struct timeval tv;
+    tv.tv_sec = 0;
+    tv.tv_usec = 350000;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(port);
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    bool ok = (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0);
+    close(fd);
+    return ok;
+}
+
 void np_run_net_diag(NpNetDiag *out) {
     if (!out) return;
     out->done = false;
     out->cf_ok = false; out->cf_status = 0; out->cf_ms = 0;
     out->mirror_ok = false; out->mirror_status = 0; out->mirror_ms = 0;
     out->helper_ok = false;
+    out->elfldr_ok = false;
+    out->dpi_ok = false;
 
     /* 1. Cloudflare Worker */
     {
@@ -1610,9 +1634,135 @@ void np_run_net_diag(NpNetDiag *out) {
         out->mirror_ok = (ok && st == 200 && len > 8);
         free(buf);
     }
-    /* 3. BGFT Helper */
+    /* 3. BGFT Helper, ELF Loader (9021), etaHEN DPI v2 (12800) */
     out->helper_ok = np_bgft_helper_ping();
+    out->elfldr_ok = tcp_probe_local(9021);
+    out->dpi_ok    = tcp_probe_local(12800);
     out->done = true;
+}
+
+static void build_mod_manifest_path(const NpGame *g, const NpMod *m, char *out, size_t cap) {
+    const char *dd = (g && g->data_dir[0]) ? g->data_dir : "nextport";
+    snprintf(out, cap, "/data/%s/.np_mod_%s.list", dd, m->id);
+}
+
+void np_refresh_game_mods_state(NpGame *g) {
+    if (!g || g->mod_count <= 0) return;
+    bool helper_up = np_bgft_helper_ping();
+    for (int i = 0; i < g->mod_count; i++) {
+        NpMod *m = &g->mods[i];
+        if (strcasecmp(m->format, "zip") != 0) {
+            m->installed = false;
+            continue;
+        }
+        char mp[256];
+        build_mod_manifest_path(g, m, mp, sizeof(mp));
+        if (access(mp, F_OK) == 0) {
+            m->installed = true;
+        } else if (helper_up) {
+            char req[300], resp[32];
+            int rl = snprintf(req, sizeof(req), "CHECK_MOD|%s\n", mp);
+            m->installed = (rl > 0 && tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rl, resp, sizeof(resp)) &&
+                            strncmp(resp, "YES", 3) == 0);
+        } else {
+            m->installed = false;
+        }
+    }
+}
+
+static bool np_dpi_install_url(const char *pkg_url, const char *display_title,
+                               const char *icon_url, char *err_buf, size_t err_cap);
+
+bool np_install_mod(const NpGame *g, NpMod *m, char *msg_buf, size_t msg_cap) {
+    if (!g || !m || !m->url[0]) return false;
+    if (strcasecmp(m->format, "pkg") == 0) {
+        char dtitle[160];
+        snprintf(dtitle, sizeof(dtitle), "%s — %s", g->title, m->name);
+        return np_dpi_install_url(m->url, dtitle, g->icon_url, msg_buf, msg_cap);
+    }
+    /* ZIP mod: download archive to /data/nextport/.mod_<id>.zip then extract via unsandboxed helper */
+    if (!np_bgft_helper_ping() && !np_bgft_helper_deploy_via_elfldr()) {
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Background helper not ready (enable elfldr 9021)");
+        return false;
+    }
+    char dl_url[NP_MAX_URL];
+    strncpy(dl_url, m->url, sizeof(dl_url) - 1);
+    dl_url[sizeof(dl_url) - 1] = '\0';
+
+    uint8_t *zbuf = NULL;
+    size_t zlen = 0;
+    int st = 0;
+    if (!np_http_get_mem(dl_url, &zbuf, &zlen, &st) || !zbuf || st != 200 || zlen < 22) {
+        free(zbuf);
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Failed to download mod (HTTP %d)", st);
+        return false;
+    }
+    char zpath[256];
+    snprintf(zpath, sizeof(zpath), NP_DATA_DIR "/.mod_%s.zip", m->id);
+    FILE *fz = fopen(zpath, "wb");
+    if (!fz) {
+        free(zbuf);
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Could not save temp mod archive");
+        return false;
+    }
+    size_t wn = fwrite(zbuf, 1, zlen, fz);
+    fclose(fz);
+    free(zbuf);
+    if (wn != zlen) {
+        unlink(zpath);
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Not enough free storage space");
+        return false;
+    }
+
+    char idir[256];
+    if (m->install_dir[0] == '/') {
+        strncpy(idir, m->install_dir, sizeof(idir) - 1);
+        idir[sizeof(idir) - 1] = '\0';
+    } else if (g->data_dir[0]) {
+        snprintf(idir, sizeof(idir), "/data/%s", g->data_dir);
+    } else {
+        unlink(zpath);
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "No install folder configured for mod");
+        return false;
+    }
+    char mp[256];
+    build_mod_manifest_path(g, m, mp, sizeof(mp));
+
+    char req[768], resp[96];
+    int rl = snprintf(req, sizeof(req), "INSTALL_MOD_ZIP|%s|%s|%s\n", zpath, idir, mp);
+    if (rl > 0 && tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rl, resp, sizeof(resp)) &&
+        strncmp(resp, "OK", 2) == 0) {
+        m->installed = true;
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Mod installed: %s!", m->name);
+        return true;
+    }
+    unlink(zpath);
+    if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Mod extraction failed");
+    return false;
+}
+
+bool np_remove_mod(const NpGame *g, NpMod *m, char *msg_buf, size_t msg_cap) {
+    if (!g || !m) return false;
+    if (strcasecmp(m->format, "zip") != 0) {
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "PKG mods are replaced by reinstalling the base patch");
+        return false;
+    }
+    if (!np_bgft_helper_ping() && !np_bgft_helper_deploy_via_elfldr()) {
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Background helper not ready");
+        return false;
+    }
+    char mp[256];
+    build_mod_manifest_path(g, m, mp, sizeof(mp));
+    char req[320], resp[96];
+    int rl = snprintf(req, sizeof(req), "REMOVE_MOD_ZIP|%s\n", mp);
+    if (rl > 0 && tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rl, resp, sizeof(resp)) &&
+        strncmp(resp, "OK", 2) == 0) {
+        m->installed = false;
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Mod removed: %s", m->name);
+        return true;
+    }
+    if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Could not remove mod");
+    return false;
 }
 
 static bool np_dpi_install_url(const char *pkg_url, const char *display_title,
@@ -1631,7 +1781,7 @@ static bool np_dpi_install_url(const char *pkg_url, const char *display_title,
         char resolved[NP_MAX_URL];
         char cookie[192];
         if (!np_resolve_pkg_url(pkg_url, resolved, sizeof(resolved), cookie, sizeof(cookie))) {
-            snprintf(err_buf, err_cap, "Could not resolve host link - try Download to /data/pkg");
+            snprintf(err_buf, err_cap, "Could not resolve download link — check internet connection");
             return false;
         }
 
@@ -1726,11 +1876,23 @@ static bool np_dpi_install_url(const char *pkg_url, const char *display_title,
             snprintf(err_buf, err_cap, "Not enough free storage space on PS5");
             return false;
         }
+        if ((unsigned)rc == 0x80b21605u) {
+            snprintf(err_buf, err_cap, "Already installed on PS5!");
+            return false;
+        }
     }
 
     /* Tier 1.5: NextPort BGFT Helper Payload (auto-deployed via elfldr 127.0.0.1:9021 -> 127.0.0.1:12805) */
     if (np_bgft_helper_install_url(dpi_target, title, icon_target, err_buf, err_cap)) {
         return true;
+    }
+    if (err_buf && strstr(err_buf, "80b21104") != NULL) {
+        snprintf(err_buf, err_cap, "Not enough free storage space on PS5");
+        return false;
+    }
+    if (err_buf && strstr(err_buf, "80b21605") != NULL) {
+        snprintf(err_buf, err_cap, "Already installed on PS5!");
+        return false;
     }
 
     /* Tier 2: etaHEN DPI v2 (port 12800) with x-www-form-urlencoded url + content_name + icon_url */
@@ -1769,7 +1931,7 @@ static bool np_dpi_install_url(const char *pkg_url, const char *display_title,
         if (strstr(resp, "0") || strstr(resp, "ok")) return true;
     }
 
-    snprintf(err_buf, err_cap, "Enable etaHEN DPI v2 in Settings, or use Download to /data/pkg");
+    snprintf(err_buf, err_cap, "Enable elfldr (port 9021) or etaHEN DPI v2 in Settings");
     return false;
 }
 
@@ -2378,14 +2540,11 @@ static void *dl_thread_main(void *arg) {
 
 bool np_install_local_pkg(const char *pkg_path, bool delete_after, char *msg_buf, size_t msg_cap) {
     if (!pkg_path || !*pkg_path) return false;
-    if ((g_fn_app_install_pkg && g_fn_app_install_pkg(pkg_path, 0) == 0) ||
-        np_bgft_helper_install_pkg(pkg_path, msg_buf, msg_cap)) {
-        if (delete_after) {
-            unlink(pkg_path);
-            if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Installed & deleted PKG!");
-        } else {
-            if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Sent PKG to PS5 Installer!");
-        }
+    (void)delete_after;
+    if (np_bgft_helper_install_pkg(pkg_path, msg_buf, msg_cap) ||
+        (g_fn_app_install_pkg && g_fn_app_install_pkg(pkg_path, 0) == 0)) {
+        /* Never unlink() immediately: PS5 installs local PKGs asynchronously in the background! */
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Queued in PS5 Installer! Wait for Installed notification");
         np_ps5_notify("NextPort Store: Installing local PKG");
         return true;
     }
@@ -2575,23 +2734,69 @@ static void parse_catalog_json(NpApp *app, const char *json) {
 
         NpGame *g = &app->games[app->game_count];
         memset(g, 0, sizeof(*g));
-        json_get_str(obj_start, obj_end, "id", g->id, sizeof(g->id));
-        json_get_str(obj_start, obj_end, "title", g->title, sizeof(g->title));
-        json_get_str(obj_start, obj_end, "version", g->version, sizeof(g->version));
-        json_get_str(obj_start, obj_end, "category", g->category, sizeof(g->category));
-        json_get_str(obj_start, obj_end, "size", g->size_str, sizeof(g->size_str));
-        g->size_bytes = json_get_u64(obj_start, obj_end, "size_bytes");
-        json_get_str(obj_start, obj_end, "description", g->description, sizeof(g->description));
-        json_get_str(obj_start, obj_end, "features", g->features, sizeof(g->features));
-        json_get_str(obj_start, obj_end, "changelog", g->changelog, sizeof(g->changelog));
-        json_get_str(obj_start, obj_end, "fw_note", g->fw_note, sizeof(g->fw_note));
-        json_get_str(obj_start, obj_end, "data_dir", g->data_dir, sizeof(g->data_dir));
-        json_get_str(obj_start, obj_end, "pkg_url", g->pkg_url, sizeof(g->pkg_url));
-        json_get_str(obj_start, obj_end, "patch_url", g->patch_url, sizeof(g->patch_url));
-        json_get_str(obj_start, obj_end, "patch_version", g->patch_version, sizeof(g->patch_version));
-        json_get_str(obj_start, obj_end, "patch_size", g->patch_size, sizeof(g->patch_size));
-        json_get_str(obj_start, obj_end, "icon_url", g->icon_url, sizeof(g->icon_url));
-        json_get_str(obj_start, obj_end, "bg_url", g->bg_url, sizeof(g->bg_url));
+        const char *mods_key = strstr(obj_start, "\"mods\"");
+        if (mods_key && mods_key >= obj_end) mods_key = NULL;
+        const char *hdr_end = mods_key ? mods_key : obj_end;
+        json_get_str(obj_start, hdr_end, "id", g->id, sizeof(g->id));
+        json_get_str(obj_start, hdr_end, "title", g->title, sizeof(g->title));
+        json_get_str(obj_start, hdr_end, "version", g->version, sizeof(g->version));
+        json_get_str(obj_start, hdr_end, "category", g->category, sizeof(g->category));
+        json_get_str(obj_start, hdr_end, "size", g->size_str, sizeof(g->size_str));
+        g->size_bytes = json_get_u64(obj_start, hdr_end, "size_bytes");
+        json_get_str(obj_start, hdr_end, "description", g->description, sizeof(g->description));
+        json_get_str(obj_start, hdr_end, "features", g->features, sizeof(g->features));
+        json_get_str(obj_start, hdr_end, "changelog", g->changelog, sizeof(g->changelog));
+        json_get_str(obj_start, hdr_end, "fw_note", g->fw_note, sizeof(g->fw_note));
+        json_get_str(obj_start, hdr_end, "data_dir", g->data_dir, sizeof(g->data_dir));
+        json_get_str(obj_start, hdr_end, "pkg_url", g->pkg_url, sizeof(g->pkg_url));
+        json_get_str(obj_start, hdr_end, "patch_url", g->patch_url, sizeof(g->patch_url));
+        json_get_str(obj_start, hdr_end, "patch_version", g->patch_version, sizeof(g->patch_version));
+        json_get_str(obj_start, hdr_end, "patch_size", g->patch_size, sizeof(g->patch_size));
+        json_get_str(obj_start, hdr_end, "icon_url", g->icon_url, sizeof(g->icon_url));
+        json_get_str(obj_start, hdr_end, "bg_url", g->bg_url, sizeof(g->bg_url));
+
+        /* Parse optional per-game "mods": [ ... ] array */
+        if (mods_key) {
+            const char *ma = strchr(mods_key, '[');
+            if (ma && ma < obj_end) {
+                const char *mp = ma + 1;
+                while (mp < obj_end && g->mod_count < NP_MAX_MODS) {
+                    mp = skip_ws(mp);
+                    if (mp >= obj_end || *mp == ']' || *mp == '\0') break;
+                    if (*mp == ',') { mp++; continue; }
+                    if (*mp != '{') { mp++; continue; }
+                    const char *ms = mp;
+                    int md = 0;
+                    bool min_s = false;
+                    while (mp < obj_end && *mp) {
+                        if (*mp == '"' && (mp == ms || mp[-1] != '\\')) min_s = !min_s;
+                        else if (!min_s) {
+                            if (*mp == '{') md++;
+                            else if (*mp == '}') { md--; if (md == 0) { mp++; break; } }
+                        }
+                        mp++;
+                    }
+                    const char *me = mp;
+                    NpMod *m = &g->mods[g->mod_count];
+                    memset(m, 0, sizeof(*m));
+                    json_get_str(ms, me, "id", m->id, sizeof(m->id));
+                    json_get_str(ms, me, "name", m->name, sizeof(m->name));
+                    json_get_str(ms, me, "type", m->type, sizeof(m->type));
+                    json_get_str(ms, me, "format", m->format, sizeof(m->format));
+                    json_get_str(ms, me, "version", m->version, sizeof(m->version));
+                    json_get_str(ms, me, "size", m->size_str, sizeof(m->size_str));
+                    json_get_str(ms, me, "description", m->description, sizeof(m->description));
+                    json_get_str(ms, me, "url", m->url, sizeof(m->url));
+                    json_get_str(ms, me, "install_dir", m->install_dir, sizeof(m->install_dir));
+                    if (!m->format[0]) {
+                        size_t ulen = strlen(m->url);
+                        strcpy(m->format, (ulen > 4 && strcasecmp(m->url + ulen - 4, ".pkg") == 0) ? "pkg" : "zip");
+                    }
+                    if (!m->type[0]) strcpy(m->type, "Mod");
+                    if (m->id[0] && m->name[0] && m->url[0]) g->mod_count++;
+                }
+            }
+        }
         g->coming_soon = (!g->pkg_url[0]);
         {
             const char *cs = strstr(obj_start, "\"coming_soon\"");
@@ -2909,6 +3114,31 @@ bool np_check_app_update(bool apply_if_newer, char *msg_buf, size_t msg_cap) {
         return false;
     }
 
+    /* Detect real install directory via unsandboxed helper (mount.lnk) and check if read-only (.exfat) */
+    char app_dir[256] = "/data/homebrew/PPSA13099";
+    bool is_ro = false;
+    if (np_bgft_helper_ping() || np_bgft_helper_deploy_via_elfldr()) {
+        char aresp[320] = {0};
+        if (tcp_send_recv(NP_BGFT_HELPER_PORT, "APP_DIR\n", 8, aresp, sizeof(aresp)) &&
+            strncmp(aresp, "OK|", 3) == 0) {
+            char *p1 = aresp + 3;
+            char *p2 = strchr(p1, '|');
+            if (p2) {
+                *p2++ = '\0';
+                if (p1[0] == '/') {
+                    strncpy(app_dir, p1, sizeof(app_dir) - 1);
+                    app_dir[sizeof(app_dir) - 1] = '\0';
+                }
+                if (strncmp(p2, "RO", 2) == 0) is_ro = true;
+            }
+        }
+    }
+    if (is_ro) {
+        if (msg_buf && msg_cap)
+            snprintf(msg_buf, msg_cap, "Installed via .exfat (read-only) — update from Prospero Store or GitHub");
+        return false;
+    }
+
     uint8_t *ebuf = NULL; size_t elen = 0; int est = 0;
     if (!np_http_get_mem(eboot_url, &ebuf, &elen, &est) || !ebuf || est != 200 || elen < 65536 ||
         !((ebuf[0] == 0x54 && ebuf[1] == 0x14 && ebuf[2] == 0xF5 && ebuf[3] == 0xEE) ||
@@ -2918,10 +3148,27 @@ bool np_check_app_update(bool apply_if_newer, char *msg_buf, size_t msg_cap) {
         if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Failed to download valid eboot.bin (HTTP %d)", est);
         return false;
     }
-    bool ok = write_atomic_exec("/data/homebrew/PPSA13099/eboot.bin", ebuf, elen);
+    char eboot_dst[300];
+    snprintf(eboot_dst, sizeof(eboot_dst), "%s/eboot.bin", app_dir);
+    bool ok = write_atomic_exec(eboot_dst, ebuf, elen);
+    if (!ok) {
+        /* Fallback via unsandboxed helper for installs on /mnt/usb0 or /mnt/ext0 */
+        const char *tmp_e = NP_DATA_DIR "/.eboot_upd.tmp";
+        if (write_atomic_exec(tmp_e, ebuf, elen)) {
+            char req[384], resp[64];
+            int rl = snprintf(req, sizeof(req), "SELF_UPDATE_COPY|%s|%s\n", tmp_e, eboot_dst);
+            if (rl > 0 && tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rl, resp, sizeof(resp)) &&
+                strncmp(resp, "OK", 2) == 0) {
+                ok = true;
+            } else {
+                unlink(tmp_e);
+            }
+        }
+    }
     free(ebuf);
     if (!ok) {
-        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Could not write /data/homebrew/PPSA13099/eboot.bin");
+        if (msg_buf && msg_cap)
+            snprintf(msg_buf, msg_cap, "Installed via .exfat or read-only — update from Prospero Store or GitHub");
         return false;
     }
 
@@ -2929,7 +3176,19 @@ bool np_check_app_update(bool apply_if_newer, char *msg_buf, size_t msg_cap) {
         uint8_t *hbuf = NULL; size_t hlen = 0; int hst = 0;
         if (np_http_get_mem(helper_url, &hbuf, &hlen, &hst) && hbuf && hst == 200 && hlen > 16384 &&
             hbuf[0] == 0x7F && hbuf[1] == 'E' && hbuf[2] == 'L' && hbuf[3] == 'F') {
-            (void)write_atomic_exec("/data/homebrew/PPSA13099/assets/np_bgft_helper.elf", hbuf, hlen);
+            char helper_dst[300];
+            snprintf(helper_dst, sizeof(helper_dst), "%s/assets/np_bgft_helper.elf", app_dir);
+            if (!write_atomic_exec(helper_dst, hbuf, hlen)) {
+                const char *tmp_h = NP_DATA_DIR "/.helper_upd.tmp";
+                if (write_atomic_exec(tmp_h, hbuf, hlen)) {
+                    char req[384], resp[64];
+                    int rl = snprintf(req, sizeof(req), "SELF_UPDATE_COPY|%s|%s\n", tmp_h, helper_dst);
+                    if (!(rl > 0 && tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rl, resp, sizeof(resp)) &&
+                          strncmp(resp, "OK", 2) == 0)) {
+                        unlink(tmp_h);
+                    }
+                }
+            }
         }
         free(hbuf);
     }

@@ -32,6 +32,16 @@
 #include <mbedtls/platform_time.h>
 #include <mbedtls/ssl.h>
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
+#pragma GCC diagnostic pop
+
 #define NP_HELPER_PORT       12840
 #define NP_HELPER_PROXY_PORT 12841
 #define NP_PROXY_SLOTS       8
@@ -1393,6 +1403,135 @@ static int read_latest_game_log(const char *data_dir, char *out, size_t cap) {
     return (int)total_written;
 }
 
+static void mkdirs_path(const char *path) {
+    char tmp[512];
+    strncpy(tmp, path, sizeof(tmp) - 1);
+    tmp[sizeof(tmp) - 1] = '\0';
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(tmp, 0777);
+            *p = '/';
+        }
+    }
+    mkdir(tmp, 0777);
+}
+
+static uint16_t rd_le16(const uint8_t *p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
+static uint32_t rd_le32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static int extract_mod_zip(const char *zip_path, const char *install_dir, const char *manifest_path) {
+    FILE *fz = fopen(zip_path, "rb");
+    if (!fz) return -1;
+    fseek(fz, 0, SEEK_END);
+    long fsz = ftell(fz);
+    if (fsz < 22 || fsz > 128 * 1024 * 1024) { fclose(fz); return -2; }
+    uint8_t *zbuf = (uint8_t *)malloc((size_t)fsz);
+    if (!zbuf) { fclose(fz); return -3; }
+    fseek(fz, 0, SEEK_SET);
+    if (fread(zbuf, 1, (size_t)fsz, fz) != (size_t)fsz) { free(zbuf); fclose(fz); return -4; }
+    fclose(fz);
+
+    /* Locate End of Central Directory (0x06054b50) */
+    long eocd = -1;
+    long min_pos = fsz - 65557;
+    if (min_pos < 0) min_pos = 0;
+    for (long i = fsz - 22; i >= min_pos; i--) {
+        if (rd_le32(zbuf + i) == 0x06054b50u) { eocd = i; break; }
+    }
+    if (eocd < 0) { free(zbuf); return -5; }
+
+    uint16_t entries = rd_le16(zbuf + eocd + 10);
+    uint32_t cd_off  = rd_le32(zbuf + eocd + 16);
+    if (cd_off >= (uint32_t)fsz) { free(zbuf); return -6; }
+
+    mkdirs_path(install_dir);
+    {
+        char mdir[320];
+        strncpy(mdir, manifest_path, sizeof(mdir) - 1);
+        mdir[sizeof(mdir) - 1] = '\0';
+        char *sl = strrchr(mdir, '/');
+        if (sl) { *sl = '\0'; mkdirs_path(mdir); }
+    }
+    FILE *fm = fopen(manifest_path, "wb");
+    if (!fm) { free(zbuf); return -7; }
+
+    uint32_t pos = cd_off;
+    int extracted = 0;
+    for (uint16_t e = 0; e < entries && pos + 46 <= (uint32_t)fsz; e++) {
+        if (rd_le32(zbuf + pos) != 0x02014b50u) break;
+        uint16_t method   = rd_le16(zbuf + pos + 10);
+        uint32_t comp_sz  = rd_le32(zbuf + pos + 20);
+        uint32_t uncomp_sz= rd_le32(zbuf + pos + 24);
+        uint16_t name_len = rd_le16(zbuf + pos + 28);
+        uint16_t extra_len= rd_le16(zbuf + pos + 30);
+        uint16_t comm_len = rd_le16(zbuf + pos + 32);
+        uint32_t lfh_off  = rd_le32(zbuf + pos + 42);
+        if (pos + 46 + name_len > (uint32_t)fsz) break;
+
+        char rel[256];
+        size_t cp = name_len < sizeof(rel) - 1 ? name_len : sizeof(rel) - 1;
+        memcpy(rel, zbuf + pos + 46, cp);
+        rel[cp] = '\0';
+        pos += 46 + name_len + extra_len + comm_len;
+
+        if (!rel[0] || rel[0] == '/' || strstr(rel, "..") != NULL) continue;
+        if (rel[cp - 1] == '/') {
+            char dp[512];
+            snprintf(dp, sizeof(dp), "%s/%s", install_dir, rel);
+            mkdirs_path(dp);
+            continue;
+        }
+        if (lfh_off + 30 > (uint32_t)fsz || rd_le32(zbuf + lfh_off) != 0x04034b50u) continue;
+        uint16_t l_nlen = rd_le16(zbuf + lfh_off + 26);
+        uint16_t l_elen = rd_le16(zbuf + lfh_off + 28);
+        uint32_t data_off = lfh_off + 30 + l_nlen + l_elen;
+        if (data_off + comp_sz > (uint32_t)fsz) continue;
+
+        char outp[512];
+        snprintf(outp, sizeof(outp), "%s/%s", install_dir, rel);
+        {
+            char pdir[512];
+            strncpy(pdir, outp, sizeof(pdir) - 1);
+            pdir[sizeof(pdir) - 1] = '\0';
+            char *sl = strrchr(pdir, '/');
+            if (sl) { *sl = '\0'; mkdirs_path(pdir); }
+        }
+
+        const uint8_t *src_data = NULL;
+        uint8_t *dec_data = NULL;
+        size_t out_len = 0;
+        if (method == 0) {
+            src_data = zbuf + data_off;
+            out_len = comp_sz;
+        } else if (method == 8) {
+            int dlen = 0;
+            dec_data = (uint8_t *)stbi_zlib_decode_noheader_malloc((const char *)(zbuf + data_off), (int)comp_sz, &dlen);
+            if (!dec_data || dlen < 0) { free(dec_data); continue; }
+            src_data = dec_data;
+            out_len = (size_t)dlen;
+            (void)uncomp_sz;
+        } else {
+            continue;
+        }
+
+        FILE *fo = fopen(outp, "wb");
+        if (fo) {
+            if (out_len > 0) fwrite(src_data, 1, out_len, fo);
+            fclose(fo);
+            fprintf(fm, "%s\n", outp);
+            extracted++;
+        }
+        free(dec_data);
+    }
+    fclose(fm);
+    free(zbuf);
+    unlink(zip_path);
+    return extracted;
+}
+
 static void handle_client(int cfd) {
     struct timeval tv = { 5, 0 };
     (void)setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
@@ -1713,6 +1852,132 @@ static void handle_client(int cfd) {
         if (rc == 0) snprintf(rbuf, sizeof(rbuf), "OK 0x%08x\n", (unsigned)rc);
         else snprintf(rbuf, sizeof(rbuf), "ERR 0x%08x\n", (unsigned)rc);
         send_reply(cfd, rbuf);
+        return;
+    }
+
+    if (strncmp(buf, "CHECK_MOD|", 10) == 0) {
+        const char *mp = buf + 10;
+        if (strncmp(mp, "/data/", 6) == 0 && !strstr(mp, "..") && access(mp, F_OK) == 0)
+            send_reply(cfd, "YES\n");
+        else
+            send_reply(cfd, "NO\n");
+        return;
+    }
+
+    if (strncmp(buf, "INSTALL_MOD_ZIP|", 16) == 0) {
+        char *zp = buf + 16;
+        char *idir = strchr(zp, '|');
+        char *mp = idir ? strchr(idir + 1, '|') : NULL;
+        if (!idir || !mp) { send_reply(cfd, "ERR BAD_ARGS\n"); return; }
+        *idir++ = '\0';
+        *mp++ = '\0';
+        if (strncmp(zp, "/data/nextport/", 15) != 0 || strncmp(idir, "/data/", 6) != 0 ||
+            strncmp(mp, "/data/", 6) != 0 || strstr(zp, "..") || strstr(idir, "..") || strstr(mp, "..")) {
+            send_reply(cfd, "ERR BAD_PATH\n");
+            return;
+        }
+        int cnt = extract_mod_zip(zp, idir, mp);
+        char rbuf[64];
+        if (cnt > 0) snprintf(rbuf, sizeof(rbuf), "OK %d\n", cnt);
+        else snprintf(rbuf, sizeof(rbuf), "ERR %d\n", cnt);
+        send_reply(cfd, rbuf);
+        return;
+    }
+
+    if (strncmp(buf, "REMOVE_MOD_ZIP|", 15) == 0) {
+        const char *mp = buf + 15;
+        if (strncmp(mp, "/data/", 6) != 0 || strstr(mp, "..")) {
+            send_reply(cfd, "ERR BAD_PATH\n");
+            return;
+        }
+        FILE *fm = fopen(mp, "rb");
+        if (!fm) { send_reply(cfd, "ERR NO_MANIFEST\n"); return; }
+        char line[512];
+        int removed = 0;
+        while (fgets(line, sizeof(line), fm)) {
+            size_t ln = strlen(line);
+            while (ln > 0 && (line[ln - 1] == '\n' || line[ln - 1] == '\r')) line[--ln] = '\0';
+            if (strncmp(line, "/data/", 6) == 0 && !strstr(line, "..")) {
+                if (unlink(line) == 0) removed++;
+            }
+        }
+        fclose(fm);
+        unlink(mp);
+        char rbuf[64];
+        snprintf(rbuf, sizeof(rbuf), "OK %d\n", removed);
+        send_reply(cfd, rbuf);
+        return;
+    }
+
+    if (strcmp(buf, "APP_DIR") == 0) {
+        char mdir[256] = {0};
+        FILE *mf = fopen("/user/app/PPSA13099/mount.lnk", "rb");
+        if (mf) {
+            size_t n = fread(mdir, 1, sizeof(mdir) - 1, mf);
+            fclose(mf);
+            mdir[n] = '\0';
+            while (n > 0 && (mdir[n - 1] == '\n' || mdir[n - 1] == '\r' || mdir[n - 1] == ' ' || mdir[n - 1] == '/'))
+                mdir[--n] = '\0';
+        }
+        if (!mdir[0]) strcpy(mdir, "/data/homebrew/PPSA13099");
+        /* Test real writability so read-only .exfat mounts are detected accurately */
+        char tpath[300];
+        snprintf(tpath, sizeof(tpath), "%s/.np_rw_test", mdir);
+        FILE *tf = fopen(tpath, "wb");
+        int rw = 0;
+        if (tf) {
+            fclose(tf);
+            unlink(tpath);
+            rw = 1;
+        }
+        char rbuf[320];
+        snprintf(rbuf, sizeof(rbuf), "OK|%s|%s\n", mdir, rw ? "RW" : "RO");
+        send_reply(cfd, rbuf);
+        return;
+    }
+
+    if (strncmp(buf, "SELF_UPDATE_COPY|", 17) == 0) {
+        char *src = buf + 17;
+        char *dst = strchr(src, '|');
+        if (!dst) { send_reply(cfd, "ERR BAD_ARGS\n"); return; }
+        *dst++ = '\0';
+        if (strncmp(src, "/data/nextport/", 15) != 0 || strstr(src, "..") || strstr(dst, "..")) {
+            send_reply(cfd, "ERR BAD_PATH\n");
+            return;
+        }
+        size_t dlen = strlen(dst);
+        int valid_dst = ((dlen > 10 && strcmp(dst + dlen - 10, "/eboot.bin") == 0) ||
+                         (dlen > 26 && strcmp(dst + dlen - 26, "/assets/np_bgft_helper.elf") == 0));
+        if (!valid_dst) { send_reply(cfd, "ERR BAD_DST\n"); return; }
+        FILE *fi = fopen(src, "rb");
+        if (!fi) { send_reply(cfd, "ERR OPEN_SRC\n"); return; }
+        char tmpdst[320];
+        snprintf(tmpdst, sizeof(tmpdst), "%s.tmp", dst);
+        FILE *fo = fopen(tmpdst, "wb");
+        if (!fo) { fclose(fi); send_reply(cfd, "ERR OPEN_DST\n"); return; }
+        char cbuf[32768];
+        size_t rn;
+        int werr = 0;
+        while ((rn = fread(cbuf, 1, sizeof(cbuf), fi)) > 0) {
+            if (fwrite(cbuf, 1, rn, fo) != rn) { werr = 1; break; }
+        }
+        fclose(fi);
+        if (fflush(fo) != 0) werr = 1;
+        fclose(fo);
+        if (werr) {
+            unlink(tmpdst);
+            send_reply(cfd, "ERR WRITE\n");
+            return;
+        }
+        chmod(tmpdst, 0755);
+        if (rename(tmpdst, dst) != 0) {
+            unlink(tmpdst);
+            send_reply(cfd, "ERR RENAME\n");
+            return;
+        }
+        chmod(dst, 0755);
+        unlink(src);
+        send_reply(cfd, "OK COPIED\n");
         return;
     }
 

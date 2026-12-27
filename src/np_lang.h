@@ -795,6 +795,13 @@ typedef struct {
     const char *btn_sending;
     const char *toast_no_log;
     const char *toast_sending;
+    const char *cat_favorites;
+    const char *btn_fav_add;
+    const char *btn_fav_rem;
+    const char *badge_update;
+    const char *btn_mods;
+    const char *btn_install_mod;
+    const char *btn_remove_mod;
 } NpLangV6;
 
 static const NpLangV6 k_lang_v6[NP_LANG_STR_COUNT] = {
@@ -807,7 +814,9 @@ static const NpLangV6 k_lang_v6[NP_LANG_STR_COUNT] = {
       "Enable Safe DXVK Mode (Compatibility Fix)",
       "Writes low-overhead dxvk.conf (2 threads, async) to fix boot crashes on 14.x",
       "Send DL Log", "Sending...",
-      "Launch the game once first to generate a log", "Sending crash report..." },
+      "Launch the game once first to generate a log", "Sending crash report...",
+      "Favorites", "Favorite", "Unfavorite", "UPDATE",
+      "Add-ons", "Install Add-on", "Remove Add-on" },
     /* 1 -> DE */
     { "NEU", "BALD", "DEMNÄCHST", "Demnächst", "Bald im NextPort Store verfügbar!",
       "Absturzbericht senden", "Sende Bericht...",
@@ -817,7 +826,9 @@ static const NpLangV6 k_lang_v6[NP_LANG_STR_COUNT] = {
       "Sicheren DXVK-Modus aktivieren (Kompatibilität)",
       "Erstellt leichte dxvk.conf (2 Threads, Async) gegen Startabstürze",
       "DL-Log senden", "Sende...",
-      "Starte das Spiel zuerst einmal, um ein Log zu erstellen", "Sende Absturzbericht..." },
+      "Starte das Spiel zuerst einmal, um ein Log zu erstellen", "Sende Absturzbericht...",
+      "Favoriten", "Favorit", "Entfernen", "UPDATE",
+      "Add-ons", "Installieren", "Entfernen" },
     /* 2 -> ES */
     { "NOTICIAS", "PRONTO", "PRÓXIMAMENTE", "Próximamente", "¡Próximamente en NextPort Store!",
       "Enviar informe de error", "Enviando informe...",
@@ -827,7 +838,9 @@ static const NpLangV6 k_lang_v6[NP_LANG_STR_COUNT] = {
       "Activar modo DXVK seguro (Compatibilidad)",
       "Crea dxvk.conf ligero (2 hilos, async) para corregir cierres al iniciar",
       "Enviar log DL", "Enviando...",
-      "Inicia el juego una vez primero para generar un log", "Enviando informe de error..." },
+      "Inicia el juego una vez primero para generar un log", "Enviando informe de error...",
+      "Favoritos", "Favorito", "Quitar fav.", "UPDATE",
+      "Add-ons", "Instalar", "Eliminar" },
     /* 3 -> FR */
     { "ACTU", "BIENTÔT", "BIENTÔT", "Bientôt", "Bientôt disponible sur NextPort Store !",
       "Envoyer un rapport de crash", "Envoi du rapport...",
@@ -837,7 +850,9 @@ static const NpLangV6 k_lang_v6[NP_LANG_STR_COUNT] = {
       "Activer le mode DXVK sûr (Compatibilité)",
       "Crée un dxvk.conf léger (2 threads, async) pour corriger les plantages",
       "Envoyer log DL", "Envoi...",
-      "Lancez le jeu une première fois pour générer un log", "Envoi du rapport de crash..." },
+      "Lancez le jeu une première fois pour générer un log", "Envoi du rapport de crash...",
+      "Favoris", "Favori", "Retirer fav.", "MÀJ",
+      "Add-ons", "Installer", "Supprimer" },
     /* 4 -> IT */
     { "NOVITÀ", "PRESTO", "IN ARRIVO", "In arrivo", "In arrivo su NextPort Store!",
       "Invia report crash", "Invio report...",
@@ -847,7 +862,9 @@ static const NpLangV6 k_lang_v6[NP_LANG_STR_COUNT] = {
       "Attiva modalità DXVK sicura (Compatibilità)",
       "Scrive dxvk.conf leggero (2 thread, async) per risolvere i crash all'avvio",
       "Invia log DL", "Invio...",
-      "Avvia prima il gioco una volta per generare un log", "Invio report crash..." },
+      "Avvia prima il gioco una volta per generare un log", "Invio report crash...",
+      "Preferiti", "Preferito", "Rimuovi pref.", "UPDATE",
+      "Add-on", "Installa", "Rimuovi" },
     /* 5 -> NL */
     { "NIEUWS", "BINNENKORT", "BINNENKORT", "Binnenkort", "Binnenkort in NextPort Store!",
       "Crashrapport verzenden", "Verzenden...",
@@ -857,7 +874,9 @@ static const NpLangV6 k_lang_v6[NP_LANG_STR_COUNT] = {
       "Veilige DXVK-modus inschakelen (Compatibiliteit)",
       "Schrijft lichte dxvk.conf (2 threads, async) tegen opstartcrashes",
       "DL-log sturen", "Verzenden...",
-      "Start het spel eerst één keer om een log te maken", "Crashrapport verzenden..." },
+      "Start het spel eerst één keer om een log te maken", "Crashrapport verzenden...",
+      "Favorieten", "Favoriet", "Verwijderen", "UPDATE",
+      "Add-ons", "Installeren", "Verwijderen" },
     /* 6 -> PL */
     { "NEWSY", "WKRÓTCE", "WKRÓTCE", "Wkrótce", "Wkrótce w NextPort Store!",
       "Wyślij raport błędu", "Wysyłanie raportu...",
@@ -867,7 +886,9 @@ static const NpLangV6 k_lang_v6[NP_LANG_STR_COUNT] = {
       "Włącz bezpieczny tryb DXVK (Zgodność)",
       "Tworzy lekki dxvk.conf (2 wątki, async), aby naprawić błędy startu",
       "Wyślij log DL", "Wysyłanie...",
-      "Uruchom najpierw grę raz, aby wygenerować log", "Wysyłanie raportu błędu..." },
+      "Uruchom najpierw grę raz, aby wygenerować log", "Wysyłanie raportu błędu...",
+      "Ulubione", "Ulubione", "Usuń z ulub.", "UPDATE",
+      "Dodatki", "Zainstaluj", "Usuń" },
     /* 7 -> PT-BR */
     { "NOVIDADES", "EM BREVE", "EM BREVE", "Em breve", "Em breve na NextPort Store!",
       "Enviar relatório de erro", "Enviando relatório...",
@@ -877,7 +898,9 @@ static const NpLangV6 k_lang_v6[NP_LANG_STR_COUNT] = {
       "Ativar modo DXVK seguro (Compatibilidade)",
       "Grava dxvk.conf leve (2 threads, async) para corrigir falhas ao iniciar",
       "Enviar log DL", "Enviando...",
-      "Inicie o jogo uma vez primeiro para gerar um log", "Enviando relatório de erro..." },
+      "Inicie o jogo uma vez primeiro para gerar um log", "Enviando relatório de erro...",
+      "Favoritos", "Favorito", "Remover fav.", "UPDATE",
+      "Add-ons", "Instalar", "Remover" },
     /* 8 -> PT-PT */
     { "NOVIDADES", "BREVE", "EM BREVE", "Em breve", "Em breve na NextPort Store!",
       "Enviar relatório de erro", "A enviar relatório...",
@@ -887,7 +910,9 @@ static const NpLangV6 k_lang_v6[NP_LANG_STR_COUNT] = {
       "Ativar modo DXVK seguro (Compatibilidade)",
       "Cria dxvk.conf leve (2 threads, async) para corrigir falhas no arranque",
       "Enviar log DL", "A enviar...",
-      "Inicie o jogo uma vez primeiro para gerar um registo", "A enviar relatório..." },
+      "Inicie o jogo uma vez primeiro para gerar um registo", "A enviar relatório...",
+      "Favoritos", "Favorito", "Remover fav.", "UPDATE",
+      "Add-ons", "Instalar", "Remover" },
     /* 9 -> RU */
     { "НОВОСТИ", "СКОРО", "СКОРО", "Скоро", "Скоро в NextPort Store!",
       "Отправить отчёт о сбое", "Отправка отчёта...",
@@ -897,7 +922,9 @@ static const NpLangV6 k_lang_v6[NP_LANG_STR_COUNT] = {
       "Включить безопасный DXVK (Совместимость)",
       "Создаёт лёгкий dxvk.conf (2 потока, async) от вылетов при запуске",
       "Отправить лог", "Отправка...",
-      "Сначала запустите игру один раз для создания лога", "Отправка отчёта о сбое..." },
+      "Сначала запустите игру один раз для создания лога", "Отправка отчёта о сбое...",
+      "Избранное", "В избранное", "Убрать из избр.", "ОБНОВЛ.",
+      "Аддоны", "Установить", "Удалить" },
     /* 10 -> TR */
     { "HABERLER", "YAKINDA", "YAKINDA", "Yakında", "Yakında NextPort Store'da!",
       "Çökme Raporu Gönder", "Rapor Gönderiliyor...",
@@ -907,7 +934,9 @@ static const NpLangV6 k_lang_v6[NP_LANG_STR_COUNT] = {
       "Güvenli DXVK Modunu Aç (Uyumluluk)",
       "Başlangıç çökmelerini çözmek için hafif dxvk.conf (2 iş parçacığı) yazar",
       "DL Log Gönder", "Gönderiliyor...",
-      "Log oluşturmak için önce oyunu bir kez başlatın", "Çökme raporu gönderiliyor..." },
+      "Log oluşturmak için önce oyunu bir kez başlatın", "Çökme raporu gönderiliyor...",
+      "Favoriler", "Favori", "Favoriden Çıkar", "GÜNCELLE",
+      "Eklentiler", "Kur", "Kaldır" },
     /* 11 -> AR */
     { "أخبار", "قريباً", "قريباً", "قريباً", "قريباً في متجر NextPort!",
       "إرسال تقرير عطل", "جاري إرسال التقرير...",
@@ -917,7 +946,9 @@ static const NpLangV6 k_lang_v6[NP_LANG_STR_COUNT] = {
       "تفعيل وضع DXVK الآمن (حل مشاكل التوافق)",
       "ينشئ ملف dxvk.conf خفيفاً لحل مشاكل الإقلاع على إصدارات النظام",
       "إرسال لوق التحميل", "جاري الإرسال...",
-      "شغّل اللعبة مرة واحدة أولاً لتوليد ملف اللوق", "جاري إرسال تقرير العطل..." },
+      "شغّل اللعبة مرة واحدة أولاً لتوليد ملف اللوق", "جاري إرسال تقرير العطل...",
+      "المفضلة", "إضافة للمفضلة", "إزالة من المفضلة", "تحديث",
+      "الإضافات", "تثبيت", "إزالة" },
     /* 12 -> FA */
     { "اخبار", "به‌زودی", "به‌زودی", "به‌زودی", "به‌زودی در NextPort Store!",
       "ارسال گزارش خطا", "در حال ارسال گزارش...",
@@ -927,7 +958,9 @@ static const NpLangV6 k_lang_v6[NP_LANG_STR_COUNT] = {
       "فعال‌سازی حالت امن DXVK (رفع خطای اجرا)",
       "فایل سبک dxvk.conf برای رفع کرش هنگام اجرا ایجاد می‌کند",
       "ارسال لاگ دانلود", "در حال ارسال...",
-      "ابتدا بازی را یک بار اجرا کنید تا لاگ ساخته شود", "در حال ارسال گزارش خطا..." },
+      "ابتدا بازی را یک بار اجرا کنید تا لاگ ساخته شود", "در حال ارسال گزارش خطا...",
+      "علاقه‌مندی‌ها", "افزودن به علاقه‌مندی", "حذف علاقه‌مندی", "آپدیت",
+      "افزونه‌ها", "نصب", "حذف" },
     /* 13 -> ID */
     { "BERITA", "SEGERA", "SEGERA HADIR", "Segera Hadir", "Segera hadir di NextPort Store!",
       "Kirim Laporan Crash", "Mengirim Laporan...",
@@ -937,7 +970,9 @@ static const NpLangV6 k_lang_v6[NP_LANG_STR_COUNT] = {
       "Aktifkan Mode DXVK Aman (Kompatibilitas)",
       "Menulis dxvk.conf ringan (2 thread, async) untuk mengatasi crash awal",
       "Kirim Log DL", "Mengirim...",
-      "Jalankan game sekali terlebih dahulu untuk membuat log", "Mengirim laporan crash..." },
+      "Jalankan game sekali terlebih dahulu untuk membuat log", "Mengirim laporan crash...",
+      "Favorit", "Favorit", "Hapus Favorit", "UPDATE",
+      "Add-ons", "Pasang", "Hapus" },
     /* 14 -> UR */
     { "خبریں", "جلد", "جلد آ رہا ہے", "جلد آ رہا ہے", "جلد NextPort Store میں دستیاب ہوگا!",
       "کریش رپورٹ بھیجیں", "رپورٹ بھیجی جا رہی ہے...",
@@ -947,7 +982,9 @@ static const NpLangV6 k_lang_v6[NP_LANG_STR_COUNT] = {
       "محفوظ DXVK موڈ فعال کریں (مطابقت)",
       "شروع میں کریش حل کرنے کے لیے ہلکا dxvk.conf بناتا ہے",
       "DL لاگ بھیجیں", "بھیجا جا رہا ہے...",
-      "لاگ بنانے کے لیے پہلے گیم کو ایک بار چلائیں", "کریش رپورٹ بھیجی جا رہی ہے..." }
+      "لاگ بنانے کے لیے پہلے گیم کو ایک بار چلائیں", "کریش رپورٹ بھیجی جا رہی ہے...",
+      "پسندیدہ", "پسندیدہ", "ہٹائیں", "اپ ڈیٹ",
+      "ایڈ آنز", "انسٹال", "ہٹائیں" }
 };
 
 static inline const NpLangV6 *np_lang_v6_get(int choice, int ps5_sys_lang) {
