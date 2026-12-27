@@ -43,9 +43,12 @@
       "features": "Neon Combat Racing | Online Multiplayer & Adaptive Triggers | 4K 60 FPS",
       "description": "Power-up fueled arcade street racing featuring full DualSense adaptive triggers, native online via Amax Emu, and crisp 4K 60 FPS.",
       "pkg_url": "https://nextport-dl.a-fzc17.workers.dev/Blur%20-%20PPSA13022%20-%20v1.0.0.pkg",
+      "patch_url": "https://nextport-dl.a-fzc17.workers.dev/UPDATE_UP9000-PPSA13022_00-BLURPS5NATIVE000-A0101-V0101.pkg",
+      "patch_version": "1.01",
+      "patch_size": "113 MB",
       "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13022_icon.jpg",
       "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13022_bg.jpg",
-      "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/4K @ 60 FPS tuned D3D9+DXVK) | PlayStation DualSense button prompts injected via DS2TexInject | Racing DualSense: L2 hydraulic brake + 26Hz ABS, R2 gas + 48Hz RPM hum | Capped Power-Up/Drift rumble + Neon Cyan/Magenta Light Bar | Online Multiplayer ready via Amax Emu",
+      "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/4K @ 60 FPS tuned D3D9+DXVK) | PlayStation DualSense button prompts injected via DS2TexInject | Racing DualSense: L2 hydraulic brake + 26Hz ABS, R2 gas + 48Hz RPM hum | Capped Power-Up/Drift rumble + Neon Cyan/Magenta Light Bar | Online Multiplayer ready via Amax Emu | v1.01 Update (113 MB): Fixed 3-second crash on fresh PS5 consoles (auto-creates %APPDATA%\\Roaming for real PS5 user account)",
       "data_dir": "blur"
     },
     {
