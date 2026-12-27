@@ -71,9 +71,9 @@
           "name": "Arabic Translation (التعريب الكامل)",
           "type": "Arabic",
           "format": "pkg",
-          "version": "1.0",
-          "size": "153 MB",
-          "description": "Full Arabic menus & subtitles patch (set Subtitles to English in game Options)",
+          "version": "1.1",
+          "size": "155 MB",
+          "description": "Full Arabic menus & subtitles with DualSense icons preserved (set Subtitles to English in Options)",
           "url": "https://nextport-dl.a-fzc17.workers.dev/ADDON_POPFS_ARABIC.pkg",
           "install_dir": ""
         }
