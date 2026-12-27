@@ -18,11 +18,12 @@
 #define NP_FAV_PATH "/data/nextport/favorites.json"
 #define NP_CACHE_CATALOG "/data/nextport/catalog_cache.json"
 
-/* Default online URLs (Cloudflare Worker — permanent primary, zero GitHub dependency) */
-#define NP_APP_VERSION          "1.0.4"
-#define NP_DEFAULT_CATALOG_URL  "https://nextport-dl.a-fzc17.workers.dev/catalog.json"
-#define NP_DEFAULT_BACKUP_URL   ""
-#define NP_UPDATE_MANIFEST_URL  "https://nextport-dl.a-fzc17.workers.dev/updates.json"
+/* Default online URLs (Cloudflare Worker primary + multi-CDN catalog fallback mirrors) */
+#define NP_APP_VERSION           "1.0.5"
+#define NP_DEFAULT_CATALOG_URL   "https://nextport-dl.a-fzc17.workers.dev/catalog.json"
+#define NP_DEFAULT_BACKUP_URL    "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/catalog.json"
+#define NP_DEFAULT_BACKUP_URL_2  "https://raw.githubusercontent.com/youss17x/nextport-store/main/server/catalog.json"
+#define NP_UPDATE_MANIFEST_URL   "https://nextport-dl.a-fzc17.workers.dev/updates.json"
 
 /* UI Colors (0xAABBGGRR for PS5 RGBA8 little-endian framebuffer) */
 static inline uint32_t np_rgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
@@ -44,6 +45,8 @@ typedef struct {
     uint64_t size_bytes;
     char description[NP_MAX_DESC];
     char features[NP_MAX_STR];
+    char changelog[512];
+    char data_dir[64];
     char pkg_url[NP_MAX_URL];
     char patch_url[NP_MAX_URL];
     char patch_version[32]; /* e.g. 1.01 */
@@ -93,8 +96,36 @@ typedef enum {
 typedef enum {
     NP_MODAL_NONE = 0,
     NP_MODAL_DETAIL,
-    NP_MODAL_DOWNLOADING
+    NP_MODAL_DOWNLOADING,
+    NP_MODAL_INFO,
+    NP_MODAL_DIAG,
+    NP_MODAL_SEARCH,
+    NP_MODAL_MANAGE
 } NpModal;
+
+#define NP_MAX_BGFT_TRACK 8
+typedef struct {
+    char     tid[32];
+    char     cid[64];
+    char     title[128];
+    char     status[32];
+    uint64_t downloaded;
+    uint64_t total;
+    uint32_t remain_sec;
+    bool     active;
+} NpBgftTrack;
+
+typedef struct {
+    volatile int running;
+    bool         done;
+    bool         cf_ok;
+    int          cf_status;
+    int          cf_ms;
+    bool         mirror_ok;
+    int          mirror_status;
+    int          mirror_ms;
+    bool         helper_ok;
+} NpNetDiag;
 
 typedef struct {
     char store_name[64];
@@ -124,6 +155,7 @@ typedef struct {
 
     /* Detail & Settings state */
     int detail_btn;      /* 0=Direct Install (BGFT), 1=Download to Disk, 2=Back */
+    int manage_sel;      /* 0=Clear Cache, 1=Uninstall, 2=Uninstall+Keep Saves, 3=Full Clean */
     int settings_btn;    /* 0..6 in 2-column Pro Settings */
     int dl_sel;          /* selected local .pkg in Downloads page */
 
@@ -153,6 +185,14 @@ typedef struct {
     uint64_t bgft_total;
     uint32_t bgft_remain_sec;
     bool     bgft_active;
+    NpBgftTrack bgft_tracks[NP_MAX_BGFT_TRACK];
+    int         bgft_track_count;
+
+    /* Remote announcement banner from catalog.json */
+    char     banner[256];
+
+    /* Network diagnostics state (Settings -> Square Test Connection) */
+    NpNetDiag net_diag;
 
     /* Startup Update Notification & Mandatory Update Gate (driven by Cloudflare updates.json) */
     bool force_update_required;

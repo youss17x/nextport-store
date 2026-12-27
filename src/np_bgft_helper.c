@@ -23,6 +23,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
+#include <dirent.h>
 #include <unistd.h>
 
 #include <psa/crypto.h>
@@ -31,8 +32,8 @@
 #include <mbedtls/platform_time.h>
 #include <mbedtls/ssl.h>
 
-#define NP_HELPER_PORT       12828
-#define NP_HELPER_PROXY_PORT 12829
+#define NP_HELPER_PORT       12838
+#define NP_HELPER_PROXY_PORT 12839
 #define NP_PROXY_SLOTS       8
 #define NP_HELPER_LOG        "/data/nextport/bgft_helper.log"
 
@@ -86,16 +87,35 @@ typedef struct {
 typedef int (*fn_app_inst_init_t)(void);
 typedef int (*fn_app_exists_t)(const char *title_id, int *exists);
 typedef int (*fn_app_install_pkg_t)(const char *pkg_path, int reserved);
+typedef int (*fn_app_uninstall_t)(const char *title_id);
 typedef int (*fn_install_by_pkg_t)(NpBgftMetaInfo *meta,
                                    NpAppInstallPkgInfo *pkg_info,
                                    NpPlayGoInfo *playgo);
 typedef int (*fn_install_status_t)(const char *content_id, NpInstallStatus *st);
 
+typedef struct {
+    uint32_t size;
+    int32_t  user_id;
+    uint32_t app_opt;
+    uint64_t crash_report;
+    uint64_t check_flag;
+} NpLncAppParam;
+
+typedef int (*fn_lnc_init_t)(void);
+typedef int (*fn_lnc_launch_t)(const char *tid, const char *argv[], NpLncAppParam *param);
+typedef int (*fn_user_init_t)(const void *param);
+typedef int (*fn_user_fg_t)(int32_t *uid);
+
 static fn_app_inst_init_t   g_fn_init = NULL;
 static fn_app_exists_t      g_fn_exists = NULL;
 static fn_app_install_pkg_t g_fn_install_pkg = NULL;
+static fn_app_uninstall_t   g_fn_uninstall = NULL;
 static fn_install_by_pkg_t  g_fn_install_by_pkg = NULL;
 static fn_install_status_t  g_fn_install_status = NULL;
+static fn_lnc_init_t        g_fn_lnc_init = NULL;
+static fn_lnc_launch_t      g_fn_lnc_launch = NULL;
+static fn_user_init_t       g_fn_user_init = NULL;
+static fn_user_fg_t         g_fn_user_fg = NULL;
 static NpPlayGoInfo         g_playgo_info;
 
 static pthread_mutex_t g_log_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -136,6 +156,7 @@ static int load_appinst(void) {
         g_fn_init = (fn_app_inst_init_t)dlsym(h, "sceAppInstUtilInitialize");
         g_fn_exists = (fn_app_exists_t)dlsym(h, "sceAppInstUtilAppExists");
         g_fn_install_pkg = (fn_app_install_pkg_t)dlsym(h, "sceAppInstUtilAppInstallPkg");
+        g_fn_uninstall = (fn_app_uninstall_t)dlsym(h, "sceAppInstUtilAppUnInstall");
         g_fn_install_by_pkg = (fn_install_by_pkg_t)dlsym(h, "sceAppInstUtilInstallByPackage");
         g_fn_install_status = (fn_install_status_t)dlsym(h, "sceAppInstUtilGetInstallStatus");
         snprintf(lbuf, sizeof(lbuf),
@@ -150,6 +171,25 @@ static int load_appinst(void) {
             snprintf(lbuf, sizeof(lbuf), "INIT sceAppInstUtilInitialize rc=0x%08x", (unsigned)init_rc);
             log_line(lbuf);
         }
+    }
+
+    void *hsys = dlopen("libSceSystemService.sprx", RTLD_LAZY);
+    if (!hsys) hsys = dlopen("/system/common/lib/libSceSystemService.sprx", RTLD_LAZY);
+    if (hsys) {
+        g_fn_lnc_init = (fn_lnc_init_t)dlsym(hsys, "sceLncUtilInitialize");
+        g_fn_lnc_launch = (fn_lnc_launch_t)dlsym(hsys, "sceLncUtilLaunchApp");
+        if (g_fn_lnc_init) {
+            int lrc = g_fn_lnc_init();
+            snprintf(lbuf, sizeof(lbuf), "LNC_INIT rc=0x%08x launch=%p", (unsigned)lrc, (void *)g_fn_lnc_launch);
+            log_line(lbuf);
+        }
+    }
+    void *husr = dlopen("libSceUserService.sprx", RTLD_LAZY);
+    if (!husr) husr = dlopen("/system/common/lib/libSceUserService.sprx", RTLD_LAZY);
+    if (husr) {
+        g_fn_user_init = (fn_user_init_t)dlsym(husr, "sceUserServiceInitialize");
+        g_fn_user_fg = (fn_user_fg_t)dlsym(husr, "sceUserServiceGetForegroundUser");
+        if (g_fn_user_init) (void)g_fn_user_init(NULL);
     }
     return h ? 0 : -1;
 }
@@ -279,7 +319,7 @@ static int connect_tcp(const char *host, int port) {
     (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     int one = 1;
     (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-    int rcvbuf = 2 * 1024 * 1024;
+    int rcvbuf = 4 * 1024 * 1024;
     (void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
 
     struct sockaddr_in sa;
@@ -295,12 +335,14 @@ static int connect_tcp(const char *host, int port) {
     return fd;
 }
 
-#define NP_TLS_POOL_SIZE 8
+#define NP_TLS_POOL_SIZE 12
+#define NP_TLS_IDLE_TTL  20
 typedef struct {
     int                 in_use;
     int                 valid;
     int                 fd;
     int                 port;
+    time_t              last_used;
     char                host[256];
     mbedtls_ssl_context ssl;
 } TlsConn;
@@ -308,15 +350,22 @@ typedef struct {
 static TlsConn         g_tls_pool[NP_TLS_POOL_SIZE];
 static pthread_mutex_t g_tls_pool_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static TlsConn *tls_pool_acquire(const char *host, int port) {
-    /* 1. Try reusing an existing idle keep-alive TLS connection to the same host:port */
+static TlsConn *tls_pool_acquire(const char *host, int port, int force_fresh) {
+    time_t now = time(NULL);
+    /* 1. Evict stale idle TLS connections (> 20s) and optionally reuse a fresh keep-alive one */
     pthread_mutex_lock(&g_tls_pool_lock);
     for (int i = 0; i < NP_TLS_POOL_SIZE; i++) {
-        if (!g_tls_pool[i].in_use && g_tls_pool[i].valid &&
-            g_tls_pool[i].port == port && strcmp(g_tls_pool[i].host, host) == 0) {
-            g_tls_pool[i].in_use = 1;
-            pthread_mutex_unlock(&g_tls_pool_lock);
-            return &g_tls_pool[i];
+        if (!g_tls_pool[i].in_use && g_tls_pool[i].valid) {
+            if ((now - g_tls_pool[i].last_used) > NP_TLS_IDLE_TTL) {
+                mbedtls_ssl_free(&g_tls_pool[i].ssl);
+                if (g_tls_pool[i].fd >= 0) close(g_tls_pool[i].fd);
+                g_tls_pool[i].valid = 0;
+                g_tls_pool[i].fd = -1;
+            } else if (!force_fresh && g_tls_pool[i].port == port && strcmp(g_tls_pool[i].host, host) == 0) {
+                g_tls_pool[i].in_use = 1;
+                pthread_mutex_unlock(&g_tls_pool_lock);
+                return &g_tls_pool[i];
+            }
         }
     }
     /* 2. Claim a free slot */
@@ -419,6 +468,7 @@ static void tls_pool_release(TlsConn *c, int keep_alive) {
         }
     } else {
         pthread_mutex_lock(&g_tls_pool_lock);
+        c->last_used = time(NULL);
         c->in_use = 0;
         pthread_mutex_unlock(&g_tls_pool_lock);
     }
@@ -435,40 +485,50 @@ static int send_all_fd(int fd, const void *buf, size_t len) {
     return 0;
 }
 
-/* --- 4-Way Parallel Range Fetcher for Large PKG Streams --- */
-#define NP_PAR_WORKERS 4
-#define NP_PAR_CHUNK   (2 * 1024 * 1024)
+/* --- 6-Worker Sliding-Window Ring Buffer Pipeline (4 MB Chunks, Zero Batch Stalls) --- */
+#define NP_PAR_WORKERS 6
+#define NP_PAR_CHUNK   (4 * 1024 * 1024)
+#define NP_RING_SLOTS  8
 
 typedef struct {
-    const char *host;
-    int         port;
-    const char *path;
-    uint64_t    start;
-    uint64_t    end;
-    uint8_t    *dst;
-    int         ok;
-} ParChunkJob;
+    uint8_t *buf;
+    size_t   len;
+    uint64_t chunk_id;
+    int      state; /* 0=FREE, 1=FETCHING, 2=READY, 3=ERROR */
+} RingSlot;
 
-static void *par_chunk_worker(void *arg) {
-    ParChunkJob *j = (ParChunkJob *)arg;
-    j->ok = 0;
-    uint64_t expected = (j->end - j->start) + 1;
-    char *req = (char *)malloc(3072);
-    uint8_t *hbuf = (uint8_t *)malloc(8192);
-    if (!req || !hbuf) { free(req); free(hbuf); return NULL; }
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t  cv_free;
+    pthread_cond_t  cv_ready;
+    const char     *host;
+    int             port;
+    const char     *path;
+    uint64_t        r_start;
+    uint64_t        r_end;
+    uint64_t        total_chunks;
+    uint64_t        next_assign;
+    uint64_t        next_send;
+    int             abort_flag;
+    RingSlot        slots[NP_RING_SLOTS];
+} ParPipeline;
 
+static int fetch_range_into_buf(const char *host, int port, const char *path,
+                                uint64_t start, uint64_t end, uint8_t *dst,
+                                char *req, uint8_t *hbuf) {
+    uint64_t expected = (end - start) + 1;
     int ulen = snprintf(req, 3072,
                         "GET %s HTTP/1.1\r\n"
                         "Host: %s\r\n"
                         "User-Agent: NextPortStore/1.0\r\n"
                         "Range: bytes=%llu-%llu\r\n"
                         "Connection: keep-alive\r\n\r\n",
-                        j->path, j->host,
-                        (unsigned long long)j->start, (unsigned long long)j->end);
+                        path, host,
+                        (unsigned long long)start, (unsigned long long)end);
 
-    for (int attempt = 0; attempt < 2 && !j->ok; attempt++) {
-        TlsConn *tc = tls_pool_acquire(j->host, j->port);
-        if (!tc) break;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        TlsConn *tc = tls_pool_acquire(host, port, attempt > 0);
+        if (!tc) continue;
 
         int woff = 0;
         while (woff < ulen) {
@@ -495,7 +555,7 @@ static void *par_chunk_worker(void *arg) {
         int status = 0;
         const char *sp = strchr((char *)hbuf, ' ');
         if (sp) status = atoi(sp + 1);
-        if (status < 200 || status >= 300) { tls_pool_release(tc, 0); break; }
+        if (status < 200 || status >= 300) { tls_pool_release(tc, 0); return 0; }
 
         int up_close = 0;
         const char *hp = (const char *)hbuf;
@@ -515,20 +575,71 @@ static void *par_chunk_worker(void *arg) {
         if (hgot > body_off) {
             size_t extra = hgot - body_off;
             if (extra > expected) extra = (size_t)expected;
-            memcpy(j->dst, hbuf + body_off, extra);
+            memcpy(dst, hbuf + body_off, extra);
             got += extra;
         }
         int err = 0;
         while (got < expected) {
             size_t want = (size_t)(expected - got);
             if (want > 256 * 1024) want = 256 * 1024;
-            int rn = mbedtls_ssl_read(&tc->ssl, j->dst + got, want);
+            int rn = mbedtls_ssl_read(&tc->ssl, dst + got, want);
             if (rn == MBEDTLS_ERR_SSL_WANT_READ || rn == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
             if (rn <= 0) { err = 1; break; }
             got += (uint64_t)rn;
         }
         tls_pool_release(tc, (!err && got == expected && !up_close));
-        if (!err && got == expected) j->ok = 1;
+        if (!err && got == expected) return 1;
+    }
+    return 0;
+}
+
+static void *par_ring_worker(void *arg) {
+    ParPipeline *pl = (ParPipeline *)arg;
+    char *req = (char *)malloc(3072);
+    uint8_t *hbuf = (uint8_t *)malloc(8192);
+    if (!req || !hbuf) {
+        free(req); free(hbuf);
+        pthread_mutex_lock(&pl->mu);
+        pl->abort_flag = 1;
+        pthread_cond_broadcast(&pl->cv_ready);
+        pthread_cond_broadcast(&pl->cv_free);
+        pthread_mutex_unlock(&pl->mu);
+        return NULL;
+    }
+
+    for (;;) {
+        pthread_mutex_lock(&pl->mu);
+        while (!pl->abort_flag && pl->next_assign < pl->total_chunks &&
+               (pl->next_assign >= pl->next_send + NP_RING_SLOTS ||
+                pl->slots[pl->next_assign % NP_RING_SLOTS].state != 0)) {
+            pthread_cond_wait(&pl->cv_free, &pl->mu);
+        }
+        if (pl->abort_flag || pl->next_assign >= pl->total_chunks) {
+            pthread_mutex_unlock(&pl->mu);
+            break;
+        }
+        uint64_t cid = pl->next_assign++;
+        RingSlot *s = &pl->slots[cid % NP_RING_SLOTS];
+        s->state = 1; /* FETCHING */
+        s->chunk_id = cid;
+        pthread_mutex_unlock(&pl->mu);
+
+        uint64_t cstart = pl->r_start + cid * (uint64_t)NP_PAR_CHUNK;
+        uint64_t cend = cstart + (uint64_t)NP_PAR_CHUNK - 1;
+        if (cend > pl->r_end) cend = pl->r_end;
+        int ok = fetch_range_into_buf(pl->host, pl->port, pl->path, cstart, cend, s->buf, req, hbuf);
+
+        pthread_mutex_lock(&pl->mu);
+        if (ok) {
+            s->len = (size_t)((cend - cstart) + 1);
+            s->state = 2; /* READY */
+        } else {
+            s->state = 3; /* ERROR */
+            pl->abort_flag = 1;
+            pthread_cond_broadcast(&pl->cv_free);
+        }
+        pthread_cond_signal(&pl->cv_ready);
+        pthread_mutex_unlock(&pl->mu);
     }
 
     free(hbuf);
@@ -536,10 +647,57 @@ static void *par_chunk_worker(void *arg) {
     return NULL;
 }
 
+typedef struct {
+    char host[256];
+    int  port;
+} PrewarmArg;
+
+static void *tls_prewarm_one(void *arg) {
+    PrewarmArg *pa = (PrewarmArg *)arg;
+    TlsConn *tc = tls_pool_acquire(pa->host, pa->port, 1);
+    if (tc) tls_pool_release(tc, 1);
+    free(pa);
+    return NULL;
+}
+
+static void trigger_tls_prewarm(const char *cdn_url) {
+    char host[256] = {0};
+    char path[2048] = {0};
+    int port = 443;
+    if (!cdn_url || strncmp(cdn_url, "https://", 8) != 0) return;
+    const char *p = cdn_url + 8;
+    const char *slash = strchr(p, '/');
+    size_t hlen = slash ? (size_t)(slash - p) : strlen(p);
+    if (hlen == 0 || hlen >= sizeof(host)) return;
+    memcpy(host, p, hlen);
+    host[hlen] = '\0';
+    char *col = strchr(host, ':');
+    if (col) { *col = '\0'; port = atoi(col + 1); }
+    (void)path;
+
+    for (int i = 0; i < NP_PAR_WORKERS; i++) {
+        PrewarmArg *pa = (PrewarmArg *)malloc(sizeof(PrewarmArg));
+        if (!pa) break;
+        strncpy(pa->host, host, sizeof(pa->host) - 1);
+        pa->host[sizeof(pa->host) - 1] = '\0';
+        pa->port = port;
+        pthread_t th;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 256 * 1024);
+        if (pthread_create(&th, &attr, tls_prewarm_one, pa) == 0) {
+            pthread_detach(th);
+        } else {
+            free(pa);
+        }
+        pthread_attr_destroy(&attr);
+    }
+}
+
 static void stream_parallel_range(int csock, const char *host, int port, const char *path,
                                   uint64_t r_start, uint64_t r_end, uint64_t total_size, int has_range) {
     uint64_t content_len = (r_end - r_start) + 1;
-    int sndbuf = 2 * 1024 * 1024;
+    int sndbuf = 4 * 1024 * 1024;
     (void)setsockopt(csock, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
     int one = 1;
     (void)setsockopt(csock, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
@@ -567,60 +725,86 @@ static void stream_parallel_range(int csock, const char *host, int port, const c
     }
     if (send_all_fd(csock, out_hdr, (size_t)ohlen) != 0) return;
 
-    uint8_t *bufs[NP_PAR_WORKERS] = {0};
-    for (int i = 0; i < NP_PAR_WORKERS; i++) {
-        bufs[i] = (uint8_t *)malloc(NP_PAR_CHUNK);
-        if (!bufs[i]) {
-            for (int k = 0; k < i; k++) free(bufs[k]);
+    ParPipeline *pl = (ParPipeline *)calloc(1, sizeof(ParPipeline));
+    if (!pl) return;
+    pthread_mutex_init(&pl->mu, NULL);
+    pthread_cond_init(&pl->cv_free, NULL);
+    pthread_cond_init(&pl->cv_ready, NULL);
+    pl->host = host;
+    pl->port = port;
+    pl->path = path;
+    pl->r_start = r_start;
+    pl->r_end = r_end;
+    pl->total_chunks = (content_len + (uint64_t)NP_PAR_CHUNK - 1) / (uint64_t)NP_PAR_CHUNK;
+
+    for (int i = 0; i < NP_RING_SLOTS; i++) {
+        pl->slots[i].buf = (uint8_t *)malloc(NP_PAR_CHUNK);
+        if (!pl->slots[i].buf) {
+            for (int k = 0; k < i; k++) free(pl->slots[k].buf);
+            pthread_cond_destroy(&pl->cv_ready);
+            pthread_cond_destroy(&pl->cv_free);
+            pthread_mutex_destroy(&pl->mu);
+            free(pl);
             return;
         }
     }
 
-    uint64_t cur = r_start;
-    int broken = 0;
-    while (cur <= r_end && !broken) {
-        ParChunkJob jobs[NP_PAR_WORKERS];
-        pthread_t ths[NP_PAR_WORKERS];
-        int active = 0;
+    int nworkers = (pl->total_chunks < (uint64_t)NP_PAR_WORKERS) ? (int)pl->total_chunks : NP_PAR_WORKERS;
+    pthread_t ths[NP_PAR_WORKERS];
+    int spawned = 0;
+    for (int i = 0; i < nworkers; i++) {
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 256 * 1024);
+        if (pthread_create(&ths[spawned], &attr, par_ring_worker, pl) == 0) {
+            spawned++;
+        }
+        pthread_attr_destroy(&attr);
+    }
 
-        for (int i = 0; i < NP_PAR_WORKERS && cur <= r_end; i++) {
-            uint64_t cend = cur + NP_PAR_CHUNK - 1;
-            if (cend > r_end) cend = r_end;
-            jobs[i].host = host;
-            jobs[i].port = port;
-            jobs[i].path = path;
-            jobs[i].start = cur;
-            jobs[i].end = cend;
-            jobs[i].dst = bufs[i];
-            jobs[i].ok = 0;
-            cur = cend + 1;
-
-            pthread_attr_t attr;
-            pthread_attr_init(&attr);
-            pthread_attr_setstacksize(&attr, 256 * 1024);
-            if (pthread_create(&ths[i], &attr, par_chunk_worker, &jobs[i]) == 0) {
-                active++;
-            } else {
-                pthread_attr_destroy(&attr);
-                broken = 1;
+    if (spawned == 0) {
+        pl->abort_flag = 1;
+    } else {
+        while (pl->next_send < pl->total_chunks) {
+            pthread_mutex_lock(&pl->mu);
+            RingSlot *s = &pl->slots[pl->next_send % NP_RING_SLOTS];
+            while (!pl->abort_flag && !(s->state == 2 && s->chunk_id == pl->next_send) && s->state != 3) {
+                pthread_cond_wait(&pl->cv_ready, &pl->mu);
+            }
+            if (pl->abort_flag || s->state != 2 || s->chunk_id != pl->next_send) {
+                pl->abort_flag = 1;
+                pthread_cond_broadcast(&pl->cv_free);
+                pthread_mutex_unlock(&pl->mu);
                 break;
             }
-            pthread_attr_destroy(&attr);
-        }
+            uint8_t *send_buf = s->buf;
+            size_t send_len = s->len;
+            pthread_mutex_unlock(&pl->mu);
 
-        for (int i = 0; i < active; i++) {
-            pthread_join(ths[i], NULL);
-        }
-        if (broken) break;
+            int s_err = send_all_fd(csock, send_buf, send_len);
 
-        for (int i = 0; i < active; i++) {
-            if (!jobs[i].ok) { broken = 1; break; }
-            size_t clen = (size_t)((jobs[i].end - jobs[i].start) + 1);
-            if (send_all_fd(csock, jobs[i].dst, clen) != 0) { broken = 1; break; }
+            pthread_mutex_lock(&pl->mu);
+            s->state = 0; /* FREE */
+            if (s_err != 0) {
+                pl->abort_flag = 1;
+                pthread_cond_broadcast(&pl->cv_free);
+                pthread_mutex_unlock(&pl->mu);
+                break;
+            }
+            pl->next_send++;
+            pthread_cond_broadcast(&pl->cv_free);
+            pthread_mutex_unlock(&pl->mu);
         }
     }
 
-    for (int i = 0; i < NP_PAR_WORKERS; i++) free(bufs[i]);
+    for (int i = 0; i < spawned; i++) {
+        pthread_join(ths[i], NULL);
+    }
+    for (int i = 0; i < NP_RING_SLOTS; i++) free(pl->slots[i].buf);
+    pthread_cond_destroy(&pl->cv_ready);
+    pthread_cond_destroy(&pl->cv_free);
+    pthread_mutex_destroy(&pl->mu);
+    free(pl);
 }
 
 static void *proxy_client_thread(void *arg) {
@@ -756,7 +940,7 @@ static void *proxy_client_thread(void *arg) {
     char *hdr_end = NULL;
     int status = 0;
     for (int attempt = 0; attempt < 2; attempt++) {
-        tc = tls_pool_acquire(host, port);
+        tc = tls_pool_acquire(host, port, attempt > 0);
         if (!tc) break;
 
         int woff = 0;
@@ -1060,6 +1244,99 @@ static void *watch_patch_thread(void *arg) {
     return NULL;
 }
 
+static int is_safe_data_name(const char *name) {
+    if (!name || !name[0] || strlen(name) > 48) return 0;
+    for (const char *p = name; *p; p++) {
+        if (!(isalnum((unsigned char)*p) || *p == '_' || *p == '-')) return 0;
+    }
+    return 1;
+}
+
+static void rm_rf_safe(const char *path, int depth) {
+    if (!path || depth > 20) return;
+    if (strncmp(path, "/data/", 6) != 0 || strlen(path) <= 7 || strstr(path, "..") != NULL) return;
+    struct stat st;
+    if (lstat(path, &st) != 0) return;
+    if (S_ISDIR(st.st_mode)) {
+        DIR *d = opendir(path);
+        if (d) {
+            struct dirent *e;
+            while ((e = readdir(d)) != NULL) {
+                if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+                char sub[1024];
+                int n = snprintf(sub, sizeof(sub), "%s/%s", path, e->d_name);
+                if (n > 0 && (size_t)n < sizeof(sub)) rm_rf_safe(sub, depth + 1);
+            }
+            closedir(d);
+        }
+        (void)rmdir(path);
+    } else {
+        (void)unlink(path);
+    }
+}
+
+static void clean_game_cache_dir(const char *data_dir) {
+    if (!is_safe_data_name(data_dir)) return;
+    char p[512];
+    snprintf(p, sizeof(p), "/data/%s/cache", data_dir);     rm_rf_safe(p, 0);
+    snprintf(p, sizeof(p), "/data/%s/logs", data_dir);      rm_rf_safe(p, 0);
+    snprintf(p, sizeof(p), "/data/%s/dxvk.conf", data_dir); (void)unlink(p);
+}
+
+static void clean_game_data_keep_saves(const char *data_dir) {
+    if (!is_safe_data_name(data_dir)) return;
+    clean_game_cache_dir(data_dir);
+    char p[512];
+    snprintf(p, sizeof(p), "/data/%s/profiles", data_dir); rm_rf_safe(p, 0);
+    const char *pfx_items[] = {
+        "system.reg", "user.reg", "userdef.reg", "dosdevices",
+        "drive_c/windows", "drive_c/Program Files", "drive_c/Program Files (x86)"
+    };
+    for (size_t i = 0; i < sizeof(pfx_items) / sizeof(pfx_items[0]); i++) {
+        snprintf(p, sizeof(p), "/data/%s/prefixes/%s/%s", data_dir, data_dir, pfx_items[i]);
+        rm_rf_safe(p, 0);
+    }
+}
+
+typedef struct {
+    int  mode; /* 0=cache only, 1=keep saves, 2=full /data/<dd> */
+    char data_dir[64];
+} CleanupJob;
+
+static void *cleanup_bg_thread(void *arg) {
+    CleanupJob *j = (CleanupJob *)arg;
+    if (is_safe_data_name(j->data_dir)) {
+        if (j->mode == 0) {
+            clean_game_cache_dir(j->data_dir);
+        } else if (j->mode == 1) {
+            clean_game_data_keep_saves(j->data_dir);
+        } else if (j->mode == 2) {
+            char full[256];
+            snprintf(full, sizeof(full), "/data/%s", j->data_dir);
+            rm_rf_safe(full, 0);
+        }
+        char lbuf[160];
+        snprintf(lbuf, sizeof(lbuf), "CLEANUP_DONE mode=%d dir=%s", j->mode, j->data_dir);
+        log_line(lbuf);
+    }
+    free(j);
+    return NULL;
+}
+
+static void spawn_cleanup_bg(int mode, const char *data_dir) {
+    if (!is_safe_data_name(data_dir)) return;
+    CleanupJob *j = (CleanupJob *)calloc(1, sizeof(CleanupJob));
+    if (!j) return;
+    j->mode = mode;
+    strncpy(j->data_dir, data_dir, sizeof(j->data_dir) - 1);
+    pthread_t th;
+    if (pthread_create(&th, NULL, cleanup_bg_thread, j) == 0) {
+        pthread_detach(th);
+    } else {
+        free(j);
+    }
+}
+
 static void handle_client(int cfd) {
     struct timeval tv = { 5, 0 };
     (void)setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
@@ -1219,6 +1496,7 @@ static void handle_client(int cfd) {
         char lbuf[128];
         snprintf(lbuf, sizeof(lbuf), "PROXY_ADD slot=%d size=%llu", slot, (unsigned long long)sz);
         log_line(lbuf);
+        trigger_tls_prewarm(cdn);
         char rbuf[128];
         snprintf(rbuf, sizeof(rbuf), "OK http://127.0.0.1:%d/pkg/%d.pkg\n", NP_HELPER_PROXY_PORT, slot);
         send_reply(cfd, rbuf);
@@ -1271,6 +1549,78 @@ static void handle_client(int cfd) {
             free(job);
             send_reply(cfd, "ERR THREAD\n");
         }
+        return;
+    }
+
+    if (strncmp(buf, "CLEAR_CACHE|", 12) == 0) {
+        const char *dd = buf + 12;
+        if (!is_safe_data_name(dd)) {
+            send_reply(cfd, "ERR BAD_DIR\n");
+            return;
+        }
+        spawn_cleanup_bg(0, dd);
+        char lbuf[160];
+        snprintf(lbuf, sizeof(lbuf), "CLEAR_CACHE dir=%s QUEUED", dd);
+        log_line(lbuf);
+        send_reply(cfd, "OK CLEARED\n");
+        return;
+    }
+
+    if (strncmp(buf, "UNINSTALL|", 10) == 0) {
+        if (!g_fn_uninstall) {
+            send_reply(cfd, "ERR NO_UNINSTALL\n");
+            return;
+        }
+        /* Format: UNINSTALL|<tid>|<mode 0..2>|<data_dir> */
+        char *p = buf + 10;
+        char *f1 = strchr(p, '|');
+        char *f2 = f1 ? strchr(f1 + 1, '|') : NULL;
+        if (!f1) {
+            send_reply(cfd, "ERR BAD_ARGS\n");
+            return;
+        }
+        *f1 = '\0';
+        int mode = atoi(f1 + 1);
+        const char *dd = "";
+        if (f2) { *f2 = '\0'; dd = f2 + 1; }
+        int rc = g_fn_uninstall(p);
+        if (rc == 0 && (mode == 1 || mode == 2) && is_safe_data_name(dd)) {
+            spawn_cleanup_bg(mode, dd);
+        }
+        char lbuf[192];
+        snprintf(lbuf, sizeof(lbuf), "UNINSTALL tid=%s mode=%d dir=%s rc=0x%08x",
+                 p, mode, dd, (unsigned)rc);
+        log_line(lbuf);
+        char rbuf[64];
+        if (rc == 0) snprintf(rbuf, sizeof(rbuf), "OK 0x%08x\n", (unsigned)rc);
+        else snprintf(rbuf, sizeof(rbuf), "ERR 0x%08x\n", (unsigned)rc);
+        send_reply(cfd, rbuf);
+        return;
+    }
+
+    if (strncmp(buf, "LAUNCH|", 7) == 0) {
+        if (!g_fn_lnc_launch) {
+            send_reply(cfd, "ERR NO_LNC\n");
+            return;
+        }
+        const char *tid = buf + 7;
+        int32_t uid = 0x10000000;
+        if (g_fn_user_fg) {
+            int32_t fg = 0;
+            if (g_fn_user_fg(&fg) == 0 && fg != 0) uid = fg;
+        }
+        NpLncAppParam param;
+        memset(&param, 0, sizeof(param));
+        param.size = sizeof(param);
+        param.user_id = uid;
+        int rc = g_fn_lnc_launch(tid, NULL, &param);
+        char lbuf[160];
+        snprintf(lbuf, sizeof(lbuf), "LAUNCH tid=%s uid=0x%08x rc=0x%08x", tid, (unsigned)uid, (unsigned)rc);
+        log_line(lbuf);
+        char rbuf[64];
+        if (rc >= 0) snprintf(rbuf, sizeof(rbuf), "OK 0x%08x\n", (unsigned)rc);
+        else snprintf(rbuf, sizeof(rbuf), "ERR 0x%08x\n", (unsigned)rc);
+        send_reply(cfd, rbuf);
         return;
     }
 

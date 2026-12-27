@@ -503,10 +503,279 @@ static inline int np_lang_from_ps5_sys(int ps5_lang) {
     }
 }
 
+typedef struct {
+    const char *cat_updates;
+    const char *btn_launch;
+    const char *btn_launch_game;
+    const char *btn_info;
+    const char *btn_search;
+    const char *btn_check_update;
+    const char *btn_test_conn;
+    const char *btn_update;
+    const char *btn_update_now;
+    const char *btn_later;
+    const char *btn_retry;
+    const char *btn_retest;
+    const char *btn_done;
+    const char *btn_clear;
+    const char *lbl_about_port;
+    const char *lbl_changelog;
+    const char *lbl_whats_new;
+    const char *lbl_net_diag;
+    const char *lbl_primary_srv;
+    const char *lbl_fallback_mir;
+    const char *lbl_bg_helper;
+    const char *lbl_downloading;
+    const char *lbl_search_title;
+    const char *lbl_update_req;
+    const char *lbl_update_avail;
+} NpLangExtra;
+
+static const NpLangExtra k_lang_extra[NP_LANG_STR_COUNT] = {
+    /* 0 -> EN */
+    {
+        "Updates", "Launch", "Launch Game", "Info", "Search", "Check Update", "Test Connection",
+        "Update", "Update Now", "Later", "Retry", "Retest", "Done", "Clear",
+        "About This Port:", "Port Changelog & Notes:", "What's New:", "Network Diagnostics",
+        "Primary Server", "Fallback Mirror", "Background Helper", "Downloading",
+        "Search by Name or Title ID", "Update Required", "New Update Available"
+    },
+    /* 1 -> DE */
+    {
+        "Updates", "Starten", "Spiel starten", "Info", "Suchen", "Nach Update suchen", "Verbindung testen",
+        "Update", "Jetzt aktualisieren", "Später", "Erneut versuchen", "Erneut testen", "Fertig", "Löschen",
+        "Über diesen Port:", "Änderungen & Hinweise:", "Neuigkeiten:", "Netzwerkdiagnose",
+        "Hauptserver", "Backup-Server", "Hintergrunddienst", "Herunterladen",
+        "Nach Name oder Title ID suchen", "Update erforderlich", "Neues Update verfügbar"
+    },
+    /* 2 -> ES */
+    {
+        "Actualizaciones", "Iniciar", "Iniciar juego", "Info", "Buscar", "Buscar actualización", "Probar conexión",
+        "Actualizar", "Actualizar ahora", "Más tarde", "Reintentar", "Probar de nuevo", "Listo", "Borrar",
+        "Sobre este port:", "Cambios y notas:", "Novedades:", "Diagnóstico de red",
+        "Servidor principal", "Servidor alternativo", "Servicio en segundo plano", "Descargando",
+        "Buscar por nombre o Title ID", "Actualización requerida", "Nueva actualización disponible"
+    },
+    /* 3 -> FR */
+    {
+        "Mises à jour", "Lancer", "Lancer le jeu", "Infos", "Rechercher", "Vérifier MÀJ", "Tester connexion",
+        "Mettre à jour", "Mettre à jour", "Plus tard", "Réessayer", "Retester", "Terminer", "Effacer",
+        "À propos de ce port :", "Notes de mise à jour :", "Nouveautés :", "Diagnostic réseau",
+        "Serveur principal", "Serveur miroir", "Service en arrière-plan", "Téléchargement",
+        "Rechercher par nom ou Title ID", "Mise à jour requise", "Nouvelle mise à jour disponible"
+    },
+    /* 4 -> IT */
+    {
+        "Aggiornamenti", "Avvia", "Avvia gioco", "Info", "Cerca", "Cerca aggiornamenti", "Test connessione",
+        "Aggiorna", "Aggiorna ora", "Più tardi", "Riprova", "Ritesta", "Fatto", "Cancella",
+        "Info su questo port:", "Novità e note:", "Novità:", "Diagnostica di rete",
+        "Server principale", "Server secondario", "Servizio in background", "Download",
+        "Cerca per nome o Title ID", "Aggiornamento richiesto", "Nuovo aggiornamento disponibile"
+    },
+    /* 5 -> NL */
+    {
+        "Updates", "Starten", "Spel starten", "Info", "Zoeken", "Zoek updates", "Verbinding testen",
+        "Updaten", "Nu updaten", "Later", "Opnieuw", "Opnieuw testen", "Klaar", "Wissen",
+        "Over deze port:", "Wijzigingen & notities:", "Nieuw:", "Netwerkdiagnose",
+        "Hoofdserver", "Back-upserver", "Achtergrondservice", "Downloaden",
+        "Zoek op naam of Title ID", "Update vereist", "Nieuwe update beschikbaar"
+    },
+    /* 6 -> PL */
+    {
+        "Aktualizacje", "Uruchom", "Uruchom grę", "Info", "Szukaj", "Sprawdź aktualizacje", "Test połączenia",
+        "Aktualizuj", "Aktualizuj teraz", "Później", "Ponów", "Testuj ponownie", "Gotowe", "Wyczyść",
+        "O tym porcie:", "Lista zmian i uwagi:", "Co nowego:", "Diagnostyka sieci",
+        "Serwer główny", "Serwer zapasowy", "Usługa w tle", "Pobieranie",
+        "Szukaj po nazwie lub Title ID", "Wymagana aktualizacja", "Dostępna nowa aktualizacja"
+    },
+    /* 7 -> PT-BR */
+    {
+        "Atualizações", "Iniciar", "Iniciar jogo", "Info", "Buscar", "Verificar atualização", "Testar conexão",
+        "Atualizar", "Atualizar agora", "Depois", "Tentar novamente", "Testar novamente", "Concluir", "Limpar",
+        "Sobre este port:", "Notas e alterações:", "Novidades:", "Diagnóstico de rede",
+        "Servidor principal", "Servidor alternativo", "Serviço em segundo plano", "Baixando",
+        "Buscar por nome ou Title ID", "Atualização obrigatória", "Nova atualização disponível"
+    },
+    /* 8 -> PT-PT */
+    {
+        "Atualizações", "Iniciar", "Iniciar jogo", "Info", "Procurar", "Verificar atualização", "Testar ligação",
+        "Atualizar", "Atualizar agora", "Mais tarde", "Tentar novamente", "Testar novamente", "Concluir", "Limpar",
+        "Sobre este port:", "Alterações e notas:", "Novidades:", "Diagnóstico de rede",
+        "Servidor principal", "Servidor alternativo", "Serviço em segundo plano", "A transferir",
+        "Procurar por nome ou Title ID", "Atualização obrigatória", "Nova atualização disponível"
+    },
+    /* 9 -> RU */
+    {
+        "Обновления", "Запуск", "Запустить игру", "Инфо", "Поиск", "Проверить обновления", "Тест сети",
+        "Обновить", "Обновить сейчас", "Позже", "Повторить", "Повторить тест", "Готово", "Очистить",
+        "Об этом порте:", "Изменения и заметки:", "Что нового:", "Диагностика сети",
+        "Основной сервер", "Резервный сервер", "Фоновая служба", "Загрузка",
+        "Поиск по названию или Title ID", "Требуется обновление", "Доступно обновление"
+    },
+    /* 10 -> TR */
+    {
+        "Güncellemeler", "Başlat", "Oyunu Başlat", "Bilgi", "Ara", "Güncelleme Kontrol", "Bağlantıyı Test Et",
+        "Güncelle", "Şimdi Güncelle", "Sonra", "Tekrar Dene", "Tekrar Test Et", "Tamam", "Temizle",
+        "Bu Port Hakkında:", "Değişiklikler ve Notlar:", "Yenilikler:", "Ağ Tanılama",
+        "Ana Sunucu", "Yedek Sunucu", "Arka Plan Hizmeti", "İndiriliyor",
+        "İsim veya Title ID ile Ara", "Güncelleme Gerekli", "Yeni Güncelleme Mevcut"
+    },
+    /* 11 -> AR */
+    {
+        "التحديثات", "تشغيل", "تشغيل اللعبة", "التفاصيل", "بحث", "تحقق من التحديث", "فحص الاتصال",
+        "تحديث", "حدّث الآن", "لاحقاً", "إعادة المحاولة", "إعادة الفحص", "تم", "مسح",
+        "عن هذا البورت:", "تغييرات وملاحظات البورت:", "ما الجديد:", "فحص الشبكة",
+        "السيرفر الرئيسي", "السيرفر الاحتياطي", "الخدمة الخلفية", "جاري التحميل",
+        "ابحث بالاسم أو معرف اللعبة", "تحديث إجباري", "تحديث جديد متوفر"
+    },
+    /* 12 -> FA */
+    {
+        "به‌روزرسانی‌ها", "اجرا", "اجرای بازی", "اطلاعات", "جستجو", "بررسی آپدیت", "تست اتصال",
+        "آپدیت", "آپدیت اکنون", "بعداً", "تلاش مجدد", "تست مجدد", "تأیید", "پاک کردن",
+        "درباره این پورت:", "تغییرات و نکات:", "تازه‌ها:", "بررسی شبکه",
+        "سرور اصلی", "سرور پشتیبان", "سرویس پس‌زمینه", "در حال دانلود",
+        "جستجو با نام یا Title ID", "آپدیت اجباری", "آپدیت جدید موجود است"
+    },
+    /* 13 -> ID */
+    {
+        "Pembaruan", "Jalankan", "Jalankan Game", "Info", "Cari", "Cek Pembaruan", "Tes Koneksi",
+        "Perbarui", "Perbarui Sekarang", "Nanti", "Coba Lagi", "Tes Ulang", "Selesai", "Hapus",
+        "Tentang Port Ini:", "Catatan & Perubahan:", "Yang Baru:", "Diagnostik Jaringan",
+        "Server Utama", "Server Cadangan", "Layanan Latar", "Mengunduh",
+        "Cari berdasarkan Nama atau Title ID", "Pembaruan Wajib", "Pembaruan Baru Tersedia"
+    },
+    /* 14 -> UR */
+    {
+        "اپ ڈیٹس", "چلائیں", "گیم چلائیں", "معلومات", "تلاش", "اپ ڈیٹ چیک", "کنکشن ٹیسٹ",
+        "اپ ڈیٹ", "ابھی اپ ڈیٹ کریں", "بعد میں", "دوبارہ کوشش", "دوبارہ ٹیسٹ", "مکمل", "صاف کریں",
+        "اس پورٹ کے بارے میں:", "تبدیلیاں اور نوٹس:", "نیا کیا ہے:", "نیٹ ورک جانچ",
+        "مرکزی سرور", "بیک اپ سرور", "بیک گراؤنڈ سروس", "ڈاؤن لوڈ جاری",
+        "نام یا Title ID سے تلاش کریں", "اپ ڈیٹ ضروری ہے", "نئی اپ ڈیٹ دستیاب ہے"
+    }
+};
+
 static inline const NpStrings *np_lang_get(int choice, int ps5_sys_lang) {
     int idx = (choice <= 0) ? np_lang_from_ps5_sys(ps5_sys_lang) : (choice - 1);
     if (idx < 0 || idx >= NP_LANG_STR_COUNT) idx = 0;
     return &k_lang_table[idx];
+}
+
+static inline const NpLangExtra *np_lang_extra_get(int choice, int ps5_sys_lang) {
+    int idx = (choice <= 0) ? np_lang_from_ps5_sys(ps5_sys_lang) : (choice - 1);
+    if (idx < 0 || idx >= NP_LANG_STR_COUNT) idx = 0;
+    return &k_lang_extra[idx];
+}
+
+typedef struct {
+    const char *btn_manage;
+    const char *title_manage;
+    const char *opt_clear_cache;
+    const char *opt_clear_cache_sub;
+    const char *opt_uninst_only;
+    const char *opt_uninst_only_sub;
+    const char *opt_uninst_keep;
+    const char *opt_uninst_keep_sub;
+    const char *opt_uninst_full;
+    const char *opt_uninst_full_sub;
+} NpLangManage;
+
+static const NpLangManage k_lang_manage[NP_LANG_STR_COUNT] = {
+    /* 0 -> EN */
+    { "Manage / Delete", "Manage Game",
+      "Clear Game Cache", "Deletes DXVK shader cache & logs (fixes boot crashes; keeps game & saves)",
+      "Uninstall Game Only", "Removes PS5 app only (keeps /data folder & all saves)",
+      "Uninstall + Clean Data (Keep Saves)", "Removes app & runtime data while keeping save files intact",
+      "Full Clean Uninstall", "Removes app and deletes /data folder completely (nothing remains)" },
+    /* 1 -> DE */
+    { "Verwalten / Löschen", "Spiel verwalten",
+      "Spiel-Cache leeren", "Löscht DXVK-Shader-Cache & Logs (behält Spiel & Spielstände)",
+      "Nur Spiel deinstallieren", "Entfernt nur die PS5-App (behält /data & Spielstände)",
+      "Deinstallieren + Daten löschen (Saves behalten)", "Entfernt App & Runtime-Daten, behält Spielstände",
+      "Vollständig sauber löschen", "Entfernt App und löscht /data komplett" },
+    /* 2 -> ES */
+    { "Gestionar / Borrar", "Gestionar juego",
+      "Borrar caché del juego", "Borra caché de shaders DXVK y logs (mantiene juego y partidas)",
+      "Desinstalar solo el juego", "Elimina solo la app de PS5 (mantiene /data y partidas)",
+      "Desinstalar + Limpiar datos (Guardar partidas)", "Elimina app y datos de Wine manteniendo las partidas",
+      "Desinstalación limpia total", "Elimina app y borra /data por completo" },
+    /* 3 -> FR */
+    { "Gérer / Supprimer", "Gérer le jeu",
+      "Vider le cache du jeu", "Supprime le cache DXVK et les logs (garde le jeu et sauvegardes)",
+      "Désinstaller le jeu seul", "Supprime l'app PS5 uniquement (garde /data et sauvegardes)",
+      "Désinstaller + Nettoyer (Garder sauvegardes)", "Supprime l'app et les données Wine en gardant les sauvegardes",
+      "Suppression complète propre", "Supprime l'app et tout le dossier /data" },
+    /* 4 -> IT */
+    { "Gestisci / Elimina", "Gestisci gioco",
+      "Svuota cache del gioco", "Elimina cache shader DXVK e log (mantiene gioco e salvataggi)",
+      "Disinstalla solo il gioco", "Rimuove solo l'app PS5 (mantiene /data e salvataggi)",
+      "Disinstalla + Pulisci dati (Tieni salvataggi)", "Rimuove app e dati Wine mantenendo i salvataggi",
+      "Rimozione completa pulita", "Rimuove app ed elimina completamente /data" },
+    /* 5 -> NL */
+    { "Beheren / Verwijderen", "Spel beheren",
+      "Spelcache wissen", "Wist DXVK-shadercache & logs (behoudt spel & saves)",
+      "Alleen spel verwijderen", "Verwijdert alleen PS5-app (behoudt /data & saves)",
+      "Verwijderen + Data wissen (Saves behouden)", "Verwijdert app & Wine-data, behoudt saves",
+      "Volledig schoon verwijderen", "Verwijdert app en wist /data volledig" },
+    /* 6 -> PL */
+    { "Zarządzaj / Usuń", "Zarządzaj grą",
+      "Wyczyść pamięć podręczną", "Usuwa cache shaderów DXVK i logi (zachowuje grę i zapisy)",
+      "Odinstaluj tylko grę", "Usuwa tylko aplikację PS5 (zachowuje /data i zapisy)",
+      "Odinstaluj + Wyczyść dane (Zachowaj zapisy)", "Usuwa grę i dane Wine, zachowując zapisy",
+      "Pełne czyste usunięcie", "Usuwa aplikację i cały folder /data" },
+    /* 7 -> PT-BR */
+    { "Gerenciar / Excluir", "Gerenciar jogo",
+      "Limpar cache do jogo", "Apaga cache de shaders DXVK e logs (mantém jogo e saves)",
+      "Desinstalar apenas o jogo", "Remove apenas o app PS5 (mantém /data e saves)",
+      "Desinstalar + Limpar dados (Manter saves)", "Remove app e dados Wine mantendo os saves",
+      "Desinstalação limpa total", "Remove app e apaga /data completamente" },
+    /* 8 -> PT-PT */
+    { "Gerir / Eliminar", "Gerir jogo",
+      "Limpar cache do jogo", "Apaga cache DXVK e registos (mantém jogo e gravações)",
+      "Desinstalar apenas o jogo", "Remove apenas a app PS5 (mantém /data e gravações)",
+      "Desinstalar + Limpar dados (Manter gravações)", "Remove app e dados Wine mantendo as gravações",
+      "Remoção limpa completa", "Remove app e elimina /data por completo" },
+    /* 9 -> RU */
+    { "Управление / Удалить", "Управление игрой",
+      "Очистить кэш игры", "Удаляет кэш шейдеров DXVK и логи (игра и сохранения остаются)",
+      "Удалить только игру", "Удаляет только приложение PS5 (/data и сохранения остаются)",
+      "Удалить + Очистить данные (Оставить сейвы)", "Удаляет игру и данные Wine, сохраняя прогресс",
+      "Полное чистое удаление", "Удаляет игру и полностью стирает папку /data" },
+    /* 10 -> TR */
+    { "Yönet / Sil", "Oyunu Yönet",
+      "Oyun Önbelleğini Temizle", "DXVK shader önbelleğini ve logları siler (oyun ve kayıtlar kalır)",
+      "Sadece Oyunu Kaldır", "Sadece PS5 uygulamasını kaldırır (/data ve kayıtlar kalır)",
+      "Kaldır + Verileri Temizle (Kayıtları Koru)", "Uygulamayı ve Wine verilerini siler, kayıtları korur",
+      "Tam Temiz Kaldırma", "Uygulamayı ve /data klasörünü tamamen siler" },
+    /* 11 -> AR */
+    { "إدارة / حذف", "إدارة اللعبة",
+      "مسح كاش اللعبة فقط", "يحذف كاش الشيدر (DXVK) والسجلات لحل مشاكل الإقلاع (يبقي اللعبة والتخزينات)",
+      "حذف عادي (بدون حذف Data)", "يحذف اللعبة فقط ويبقي مجلد /data والتخزينات كاملة",
+      "حذف + تنظيف Data مع حفظ التخزينات", "يحذف اللعبة وبيانات Wine مع الإبقاء على ملفات الـ Saves سليمة",
+      "حذف كلي نظيف بالكامل", "يحذف اللعبة ومجلد /data نهائياً لا يبقى منها أي أثر" },
+    /* 12 -> FA */
+    { "مدیریت / حذف", "مدیریت بازی",
+      "پاک کردن کش بازی", "کش شیدر DXVK و لاگ‌ها را پاک می‌کند (بازی و سیوها می‌مانند)",
+      "حذف عادی بازی", "فقط برنامه PS5 حذف می‌شود (/data و سیوها می‌مانند)",
+      "حذف + پاکسازی داده (حفظ سیوها)", "بازی و داده‌های Wine حذف می‌شوند و سیوها حفظ می‌شوند",
+      "حذف کامل و پاک", "بازی و پوشه /data به طور کامل حذف می‌شوند" },
+    /* 13 -> ID */
+    { "Kelola / Hapus", "Kelola Game",
+      "Hapus Cache Game", "Menghapus cache shader DXVK & log (game & save tetap aman)",
+      "Hapus Game Saja", "Menghapus app PS5 saja (/data & save tetap aman)",
+      "Hapus + Bersihkan Data (Simpan Save)", "Menghapus app & data Wine sambil menjaga file save",
+      "Hapus Bersih Total", "Menghapus app dan folder /data sepenuhnya" },
+    /* 14 -> UR */
+    { "مینج / حذف کریں", "گیم مینج کریں",
+      "گیم کیش صاف کریں", "DXVK شیڈر کیش اور لاگز صاف کرتا ہے (گیم اور سیو محفوظ رہتے ہیں)",
+      "صرف گیم حذف کریں", "صرف PS5 ایپ ہٹاتا ہے (/data اور سیو محفوظ رہتے ہیں)",
+      "حذف + ڈیٹا صاف (سیو محفوظ رکھیں)", "ایپ اور Wine ڈیٹا ہٹاتا ہے جبکہ سیو فائلیں محفوظ رہتی ہیں",
+      "مکمل صاف حذف", "ایپ اور /data فولڈر مکمل طور پر حذف کرتا ہے" }
+};
+
+static inline const NpLangManage *np_lang_manage_get(int choice, int ps5_sys_lang) {
+    int idx = (choice <= 0) ? np_lang_from_ps5_sys(ps5_sys_lang) : (choice - 1);
+    if (idx < 0 || idx >= NP_LANG_STR_COUNT) idx = 0;
+    return &k_lang_manage[idx];
 }
 
 #endif /* NP_LANG_H */

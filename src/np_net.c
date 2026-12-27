@@ -185,7 +185,7 @@ static int load_sysmod_handle(uint16_t id, const char *sprx_path) {
 static int  g_in_sandbox = -1;
 static char g_sandbox_word[64] = {0};
 
-#define NP_BGFT_HELPER_PORT 12828
+#define NP_BGFT_HELPER_PORT 12838
 #define NP_ELFLDR_PORT      9021
 
 static int  g_helper_ready = 0;
@@ -1138,33 +1138,244 @@ static bool np_try_worker_local_proxy(const char *pkg_url, char *out_local_url, 
 static char g_last_bgft_tid[32];
 static char g_last_bgft_cid[64];
 
+typedef struct {
+    char tid[32];
+    char cid[64];
+    char title[128];
+} NpBgftWatchItem;
+
+static NpBgftWatchItem g_bgft_watch[NP_MAX_BGFT_TRACK];
+static int             g_bgft_watch_count = 0;
+static bool            g_bgft_watch_loaded = false;
+static pthread_mutex_t g_bgft_watch_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void bgft_watch_save_locked(void) {
+    FILE *f = fopen(NP_DATA_DIR "/bgft_watch.txt", "wb");
+    if (!f) return;
+    for (int i = 0; i < g_bgft_watch_count; i++) {
+        fprintf(f, "%s|%s|%s\n", g_bgft_watch[i].tid, g_bgft_watch[i].cid, g_bgft_watch[i].title);
+    }
+    fclose(f);
+}
+
+static void bgft_watch_load_locked(void) {
+    if (g_bgft_watch_loaded) return;
+    g_bgft_watch_loaded = true;
+    FILE *f = fopen(NP_DATA_DIR "/bgft_watch.txt", "rb");
+    if (!f) return;
+    char line[300];
+    while (fgets(line, sizeof(line), f) && g_bgft_watch_count < NP_MAX_BGFT_TRACK) {
+        size_t n = strlen(line);
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
+        char *f1 = strchr(line, '|');
+        char *f2 = f1 ? strchr(f1 + 1, '|') : NULL;
+        if (!f1 || !f2) continue;
+        *f1 = '\0'; *f2 = '\0';
+        if (!line[0]) continue;
+        NpBgftWatchItem *it = &g_bgft_watch[g_bgft_watch_count++];
+        memset(it, 0, sizeof(*it));
+        strncpy(it->tid, line, sizeof(it->tid) - 1);
+        strncpy(it->cid, f1 + 1, sizeof(it->cid) - 1);
+        strncpy(it->title, f2 + 1, sizeof(it->title) - 1);
+    }
+    fclose(f);
+}
+
+static void bgft_watch_register(const char *tid, const char *cid, const char *title) {
+    if (!tid || !tid[0]) return;
+    pthread_mutex_lock(&g_bgft_watch_lock);
+    bgft_watch_load_locked();
+    int idx = -1;
+    for (int i = 0; i < g_bgft_watch_count; i++) {
+        if (strcmp(g_bgft_watch[i].tid, tid) == 0) { idx = i; break; }
+    }
+    if (idx < 0) {
+        if (g_bgft_watch_count < NP_MAX_BGFT_TRACK) {
+            idx = g_bgft_watch_count++;
+        } else {
+            memmove(&g_bgft_watch[0], &g_bgft_watch[1], sizeof(g_bgft_watch[0]) * (NP_MAX_BGFT_TRACK - 1));
+            idx = NP_MAX_BGFT_TRACK - 1;
+        }
+    }
+    memset(&g_bgft_watch[idx], 0, sizeof(g_bgft_watch[idx]));
+    strncpy(g_bgft_watch[idx].tid, tid, sizeof(g_bgft_watch[idx].tid) - 1);
+    if (cid && cid[0]) strncpy(g_bgft_watch[idx].cid, cid, sizeof(g_bgft_watch[idx].cid) - 1);
+    if (title && title[0]) strncpy(g_bgft_watch[idx].title, title, sizeof(g_bgft_watch[idx].title) - 1);
+    bgft_watch_save_locked();
+    pthread_mutex_unlock(&g_bgft_watch_lock);
+}
+
 bool np_poll_bgft_status(NpApp *app) {
-    if (!app || !g_last_bgft_tid[0]) {
-        if (app) app->bgft_active = false;
+    if (!app) return false;
+    NpBgftWatchItem snap[NP_MAX_BGFT_TRACK];
+    int scount = 0;
+    pthread_mutex_lock(&g_bgft_watch_lock);
+    bgft_watch_load_locked();
+    scount = g_bgft_watch_count;
+    if (scount > 0) memcpy(snap, g_bgft_watch, sizeof(snap[0]) * (size_t)scount);
+    pthread_mutex_unlock(&g_bgft_watch_lock);
+
+    if (scount <= 0) {
+        app->bgft_track_count = 0;
+        app->bgft_active = false;
         return false;
     }
-    const char *key = g_last_bgft_cid[0] ? g_last_bgft_cid : g_last_bgft_tid;
     if (!np_bgft_helper_ping()) return false;
-    char req[96], resp[192];
-    int rlen = snprintf(req, sizeof(req), "STATUS|%s\n", key);
-    if (rlen > 0 && tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rlen, resp, sizeof(resp))) {
-        if (strncmp(resp, "OK ", 3) == 0) {
-            unsigned long long dl = 0, tot = 0;
-            unsigned rem = 0;
-            char st[32] = {0};
-            if (sscanf(resp + 3, "%llu %llu %u %31s", &dl, &tot, &rem, st) >= 2 && tot > 0) {
-                strncpy(app->bgft_active_tid, g_last_bgft_tid, sizeof(app->bgft_active_tid) - 1);
-                strncpy(app->bgft_active_status, st[0] ? st : "Downloading", sizeof(app->bgft_active_status) - 1);
-                app->bgft_downloaded = (uint64_t)dl;
-                app->bgft_total = (uint64_t)tot;
-                app->bgft_remain_sec = (uint32_t)rem;
-                app->bgft_active = (dl < tot);
-                return app->bgft_active;
+
+    NpBgftTrack out[NP_MAX_BGFT_TRACK];
+    int ocount = 0;
+    bool any_active = false;
+
+    for (int i = 0; i < scount; i++) {
+        const char *key = snap[i].cid[0] ? snap[i].cid : snap[i].tid;
+        char req[96], resp[192];
+        int rlen = snprintf(req, sizeof(req), "STATUS|%s\n", key);
+        if (rlen > 0 && tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rlen, resp, sizeof(resp))) {
+            if (strncmp(resp, "OK ", 3) == 0) {
+                unsigned long long dl = 0, tot = 0;
+                unsigned rem = 0;
+                char st[32] = {0};
+                if (sscanf(resp + 3, "%llu %llu %u %31s", &dl, &tot, &rem, st) >= 2 && tot > 0 && dl < tot) {
+                    NpBgftTrack *t = &out[ocount++];
+                    memset(t, 0, sizeof(*t));
+                    strncpy(t->tid, snap[i].tid, sizeof(t->tid) - 1);
+                    strncpy(t->cid, snap[i].cid, sizeof(t->cid) - 1);
+                    strncpy(t->title, snap[i].title[0] ? snap[i].title : snap[i].tid, sizeof(t->title) - 1);
+                    strncpy(t->status, st[0] ? st : "Downloading", sizeof(t->status) - 1);
+                    t->downloaded = (uint64_t)dl;
+                    t->total = (uint64_t)tot;
+                    t->remain_sec = (uint32_t)rem;
+                    t->active = true;
+                    any_active = true;
+                }
             }
         }
     }
-    app->bgft_active = false;
+
+    if (ocount > 0) {
+        memcpy(app->bgft_tracks, out, sizeof(out[0]) * (size_t)ocount);
+        app->bgft_track_count = ocount;
+        const NpBgftTrack *p = &out[ocount - 1];
+        strncpy(app->bgft_active_tid, p->tid, sizeof(app->bgft_active_tid) - 1);
+        strncpy(app->bgft_active_status, p->status, sizeof(app->bgft_active_status) - 1);
+        app->bgft_downloaded = p->downloaded;
+        app->bgft_total = p->total;
+        app->bgft_remain_sec = p->remain_sec;
+        app->bgft_active = true;
+    } else {
+        app->bgft_track_count = 0;
+        app->bgft_active = false;
+    }
+    return any_active;
+}
+
+bool np_launch_game(const char *title_id, char *err_buf, size_t err_cap) {
+    if (!title_id || !title_id[0]) {
+        if (err_buf && err_cap) snprintf(err_buf, err_cap, "Invalid Title ID");
+        return false;
+    }
+    if (!np_bgft_helper_ping() && !np_bgft_helper_deploy_via_elfldr()) {
+        if (err_buf && err_cap) snprintf(err_buf, err_cap, "Background helper not ready");
+        return false;
+    }
+    char req[64], resp[96];
+    int rlen = snprintf(req, sizeof(req), "LAUNCH|%s\n", title_id);
+    if (rlen <= 0 || !tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rlen, resp, sizeof(resp))) {
+        if (err_buf && err_cap) snprintf(err_buf, err_cap, "Could not reach launch helper");
+        return false;
+    }
+    if (strncmp(resp, "OK", 2) == 0) return true;
+    if (err_buf && err_cap) {
+        size_t n = strlen(resp);
+        while (n > 0 && (resp[n - 1] == '\n' || resp[n - 1] == '\r')) resp[--n] = '\0';
+        snprintf(err_buf, err_cap, "Launch failed (%s)", resp);
+    }
     return false;
+}
+
+bool np_clear_game_cache(const char *data_dir, char *msg_buf, size_t msg_cap) {
+    if (!data_dir || !data_dir[0]) {
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "No cache folder configured for this game");
+        return false;
+    }
+    if (!np_bgft_helper_ping() && !np_bgft_helper_deploy_via_elfldr()) {
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Background helper not ready");
+        return false;
+    }
+    char req[128], resp[96];
+    int rlen = snprintf(req, sizeof(req), "CLEAR_CACHE|%s\n", data_dir);
+    if (rlen > 0 && tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rlen, resp, sizeof(resp)) &&
+        strncmp(resp, "OK", 2) == 0) {
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Game shader cache & logs cleared!");
+        return true;
+    }
+    if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Failed to clear game cache");
+    return false;
+}
+
+bool np_uninstall_game(const char *title_id, int mode, const char *data_dir, char *msg_buf, size_t msg_cap) {
+    if (!title_id || !title_id[0]) {
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Invalid Title ID");
+        return false;
+    }
+    if (!np_bgft_helper_ping() && !np_bgft_helper_deploy_via_elfldr()) {
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Background helper not ready");
+        return false;
+    }
+    char req[160], resp[96];
+    int rlen = snprintf(req, sizeof(req), "UNINSTALL|%s|%d|%s\n",
+                        title_id, mode, (data_dir && data_dir[0]) ? data_dir : "");
+    if (rlen > 0 && tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rlen, resp, sizeof(resp)) &&
+        strncmp(resp, "OK", 2) == 0) {
+        if (msg_buf && msg_cap) {
+            if (mode == 2) snprintf(msg_buf, msg_cap, "Full clean uninstall complete!");
+            else if (mode == 1) snprintf(msg_buf, msg_cap, "Uninstalled & cleaned data (saves kept)!");
+            else snprintf(msg_buf, msg_cap, "Game uninstalled (saves & data kept)!");
+        }
+        return true;
+    }
+    if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Uninstall failed (%s)", resp[0] ? resp : "no response");
+    return false;
+}
+
+static long long monotonic_ms_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000LL);
+}
+
+void np_run_net_diag(NpNetDiag *out) {
+    if (!out) return;
+    out->done = false;
+    out->cf_ok = false; out->cf_status = 0; out->cf_ms = 0;
+    out->mirror_ok = false; out->mirror_status = 0; out->mirror_ms = 0;
+    out->helper_ok = false;
+
+    /* 1. Cloudflare Worker */
+    {
+        long long t0 = monotonic_ms_now();
+        uint8_t *buf = NULL; size_t len = 0; int st = 0;
+        char url[600];
+        snprintf(url, sizeof(url), "%s?t=%lld", NP_UPDATE_MANIFEST_URL, (long long)time(NULL));
+        bool ok = np_http_get_mem(url, &buf, &len, &st);
+        out->cf_ms = (int)(monotonic_ms_now() - t0);
+        out->cf_status = st;
+        out->cf_ok = (ok && st == 200 && len > 8);
+        free(buf);
+    }
+    /* 2. jsDelivr Fallback Mirror */
+    {
+        long long t0 = monotonic_ms_now();
+        uint8_t *buf = NULL; size_t len = 0; int st = 0;
+        bool ok = np_http_get_mem(NP_DEFAULT_BACKUP_URL, &buf, &len, &st);
+        out->mirror_ms = (int)(monotonic_ms_now() - t0);
+        out->mirror_status = st;
+        out->mirror_ok = (ok && st == 200 && len > 8);
+        free(buf);
+    }
+    /* 3. BGFT Helper */
+    out->helper_ok = np_bgft_helper_ping();
+    out->done = true;
 }
 
 static bool np_dpi_install_url(const char *pkg_url, const char *display_title,
@@ -1273,6 +1484,10 @@ static bool np_dpi_install_url(const char *pkg_url, const char *display_title,
                 g_last_bgft_cid[sizeof(g_last_bgft_cid) - 1] = '\0';
             }
             return true;
+        }
+        if ((unsigned)rc == 0x80b21104u) {
+            snprintf(err_buf, err_cap, "Not enough free storage space on PS5");
+            return false;
         }
     }
 
@@ -1426,6 +1641,7 @@ bool np_dpi_install_pkg(const NpGame *game, char *err_buf, size_t err_cap) {
         g_last_bgft_tid[0] = '\0';
         return false;
     }
+    bgft_watch_register(game->id, g_last_bgft_cid, game->title);
     /* Sony PS Store style: hand off delta patch watching to the persistent background helper daemon
      * so the update auto-installs as soon as Base PKG completes — EVEN IF NextPort Store is closed!
      * Fallback to in-process watcher thread if helper daemon is unavailable. */
@@ -2083,6 +2299,8 @@ static void parse_catalog_json(NpApp *app, const char *json) {
         strncpy(app->store_name, tmp, sizeof(app->store_name) - 1);
     if (json_get_str(json, end, "subtitle", tmp, sizeof(tmp)))
         strncpy(app->store_subtitle, tmp, sizeof(app->store_subtitle) - 1);
+    app->banner[0] = '\0';
+    json_get_str(json, end, "banner", app->banner, sizeof(app->banner));
 
     const char *arr = strstr(json, "\"games\"");
     if (!arr) return;
@@ -2128,6 +2346,8 @@ static void parse_catalog_json(NpApp *app, const char *json) {
         g->size_bytes = json_get_u64(obj_start, obj_end, "size_bytes");
         json_get_str(obj_start, obj_end, "description", g->description, sizeof(g->description));
         json_get_str(obj_start, obj_end, "features", g->features, sizeof(g->features));
+        json_get_str(obj_start, obj_end, "changelog", g->changelog, sizeof(g->changelog));
+        json_get_str(obj_start, obj_end, "data_dir", g->data_dir, sizeof(g->data_dir));
         json_get_str(obj_start, obj_end, "pkg_url", g->pkg_url, sizeof(g->pkg_url));
         json_get_str(obj_start, obj_end, "patch_url", g->patch_url, sizeof(g->patch_url));
         json_get_str(obj_start, obj_end, "patch_version", g->patch_version, sizeof(g->patch_version));
@@ -2285,9 +2505,20 @@ static void maybe_clear_art_cache(const char *json, size_t len) {
 
 bool np_fetch_catalog(NpApp *app) {
     app->catalog_http_status = 0;
-    const char *urls[2] = { app->catalog_url, app->backup_url };
-    for (int u = 0; u < 2; u++) {
+    const char *urls[4] = {
+        app->catalog_url,
+        app->backup_url,
+        NP_DEFAULT_BACKUP_URL,
+        NP_DEFAULT_BACKUP_URL_2
+    };
+    int first_status = 0;
+    for (int u = 0; u < 4; u++) {
         if (!urls[u] || !urls[u][0]) continue;
+        bool dup = false;
+        for (int p = 0; p < u; p++) {
+            if (urls[p] && strcmp(urls[p], urls[u]) == 0) { dup = true; break; }
+        }
+        if (dup) continue;
         char fetch_url[600];
         if (strchr(urls[u], '?'))
             snprintf(fetch_url, sizeof(fetch_url), "%s", urls[u]);
@@ -2297,6 +2528,7 @@ bool np_fetch_catalog(NpApp *app) {
         size_t len = 0;
         int status = 0;
         bool ok = np_http_get_mem(fetch_url, &buf, &len, &status);
+        if (u == 0) first_status = status;
         app->catalog_http_status = status;
         if (ok && buf && status == 200 && len > 10) {
             maybe_clear_art_cache((const char *)buf, len);
@@ -2306,12 +2538,15 @@ bool np_fetch_catalog(NpApp *app) {
                 if (f) { fwrite(buf, 1, len, f); fclose(f); }
                 free(buf);
                 app->online_ok = true;
-                snprintf(app->net_status, sizeof(app->net_status), "Online  |  %d Games", app->game_count);
+                snprintf(app->net_status, sizeof(app->net_status),
+                         (u == 0) ? "Online  |  %d Games" : "Online (Mirror)  |  %d Games",
+                         app->game_count);
                 return true;
             }
         }
         free(buf);
     }
+    if (first_status != 0) app->catalog_http_status = first_status;
 
     const char *fallbacks[2] = { NP_CACHE_CATALOG, "/app0/assets/catalog.json" };
     for (int i = 0; i < 2; i++) {

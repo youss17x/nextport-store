@@ -26,8 +26,20 @@ bool np_check_game_installed(const char *title_id);
 /* Refresh g->installed, g->installed_ver (from appmeta/param.json), and g->update_available. */
 void np_refresh_game_install_state(NpGame *g);
 
-/* Poll live PS5 BGFT download/install progress for the most recently queued title. */
+/* Poll live PS5 BGFT download/install progress for all queued titles. */
 bool np_poll_bgft_status(NpApp *app);
+
+/* Launch an installed PS5 game directly by Title ID (e.g. PPSA13018). */
+bool np_launch_game(const char *title_id, char *err_buf, size_t err_cap);
+
+/* Clear a port's DXVK shader cache & logs (/data/<data_dir>/cache, logs, dxvk.conf). */
+bool np_clear_game_cache(const char *data_dir, char *msg_buf, size_t msg_cap);
+
+/* Uninstall a PS5 game: mode 0=app only, 1=app+data (keep saves), 2=full clean wipe. */
+bool np_uninstall_game(const char *title_id, int mode, const char *data_dir, char *msg_buf, size_t msg_cap);
+
+/* Run quick network & helper diagnostics (Cloudflare Worker, jsDelivr Mirror, BGFT Helper). */
+void np_run_net_diag(NpNetDiag *out);
 
 /* Load/Save config.json and favorites.json */
 void np_load_config(NpApp *app);
