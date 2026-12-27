@@ -15,7 +15,7 @@
       "pkg_url": "https://nextport-dl.a-fzc17.workers.dev/PES%202013%20-%20PPSA13023%20-%20v1.0.0.pkg",
       "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13023_icon.jpg",
       "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13023_bg.jpg",
-      "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/1440p/4K @ 60 FPS via Kitserver 13 HD4K) | Custom 4K DualSense UI & button icons pack (512x512 32-bit RGBA) | Gameplay-only Football DualSense haptics & adaptive triggers | Native Online Multiplayer via ThirteenServer + World Cup playlist | Zero launcher UI & pre-configured XInput settings"
+      "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/1440p/4K @ 60 FPS via Kitserver 13 HD4K) | Custom 4K DualSense UI & button icons pack (512x512 32-bit RGBA) | New custom Soundtracks & World Cup playlist | Gameplay-only Football DualSense haptics & adaptive triggers | Native Online Multiplayer via ThirteenServer"
     },
     {
       "id": "PPSA13022",
@@ -43,7 +43,7 @@
       "pkg_url": "https://nextport-dl.a-fzc17.workers.dev/Prince%20of%20Persia%20The%20Forgotten%20Sands%20-%20PPSA13020%20-%20v1.0.0.pkg",
       "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13020_icon.jpg",
       "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13020_bg.jpg",
-      "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/1440p/4K @ 60 FPS High graphics) | Real-time winmm hook: R2 trigger for Wall-Run/Climb, L2 for Water Freeze | DualSense Speaker ice/sand SFX + dynamic Sands/Water Light Bar | Native XInput vibration & all bonus costumes unlocked"
+      "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/1440p/4K @ 60 FPS High graphics) | Prince Face Enhancement mod + all bonus costumes unlocked | Real-time winmm hook: R2 trigger for Wall-Run/Climb, L2 for Water Freeze | DualSense Speaker ice/sand SFX, vibration & dynamic Sands/Water Light Bar"
     },
     {
       "id": "PPSA13019",
@@ -68,7 +68,7 @@
       "size_bytes": 4728390836,
       "features": "Atmospheric Metroidvania | Hand-Painted Art & Orchestral Score | 4K 60 FPS",
       "description": "Journey through the dying forest of Nibel as a young guardian spirit in a deeply emotional platform-adventure featuring DualSense haptics and speaker audio.",
-      "changelog": "v1.0.0: Direct-boot 4K/1080p @ 60 FPS DXVK + Unity Raw Input DualSense | DualSense Speaker SFX, Ethereal Cyan Light Bar & ultra-light Triggers | v1.01 Update (110 MB): Fixed PS5 launch crash (added missing runtime module) | Auto-installs as native PS5 delta update",
+      "changelog": "v1.0.0: Direct-boot 4K/1080p @ 60 FPS DXVK + DualSense UI prompts (menus & gameplay) | Astro Bot-style DualSense: Speaker SFX, haptics, Ethereal Cyan Light Bar & Triggers | v1.01 Update (110 MB): Fixed PS5 launch crash (added missing runtime module) | Auto-installs as native PS5 delta update",
       "pkg_url": "https://nextport-dl.a-fzc17.workers.dev/Ori%20and%20the%20Blind%20Forest%20Definitive%20Edition%20-%20PPSA13018%20-%20v1.0.0.pkg",
       "patch_url": "https://nextport-dl.a-fzc17.workers.dev/UPDATE_UP0000-PPSA13018_00-ORIBLINDFOREST00-A0101-V0101.pkg",
       "patch_version": "1.01",
@@ -88,7 +88,7 @@
       "pkg_url": "https://nextport-dl.a-fzc17.workers.dev/Prison%20Break%20The%20Conspiracy%20-%20PPSA13017%20-%20v1.0.0.pkg",
       "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13017_icon.jpg",
       "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13017_bg.jpg",
-      "changelog": "v1.0.0: Direct-boot PS5 wrapper (1080p @ 60 FPS via DXVK) | Full DualSense XInput + rumble vibration support | Adaptive Triggers (L2/R2 resistance) tuned for stealth & combat | Fox River Steel-Blue / Alarm-Red dynamic Light Bar"
+      "changelog": "v1.0.0: Direct-boot PS5 wrapper (1080p @ 60 FPS via DXVK) | Custom PS5 DualSense button icons in both menus & gameplay (ps5_icons) | Full DualSense XInput, rumble vibration & L2/R2 Adaptive Triggers | Fox River Steel-Blue / Alarm-Red dynamic Light Bar"
     },
     {
       "id": "PPSA13016",
@@ -130,7 +130,7 @@
       "pkg_url": "https://nextport-dl.a-fzc17.workers.dev/Prince%20of%20Persia%20Warrior%20Within%20-%20PPSA13014%20-%20v1.0.0.pkg",
       "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13014_icon.jpg",
       "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13014_bg.jpg",
-      "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/1440p/4K @ 60 FPS via DXVK) | Native 16:9 widescreen fix + writable saves & Hardware.ini | Xidi DualSense DirectInput controller support | Zero launcher UI — instant boot"
+      "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/1440p/4K @ 60 FPS + 16:9 widescreen) | Custom Jade Engine DualSense vibration (combat, boss slam, Dahaka heartbeat) | Dynamic Adaptive Triggers: L2 Sands of Time vibration, R2 Wall-Run/Climb | Xidi DualSense support + writable saves & Hardware.ini"
     },
     {
       "id": "PPSA13013",
@@ -144,7 +144,7 @@
       "pkg_url": "https://nextport-dl.a-fzc17.workers.dev/FIFA%2013%20-%20PPSA13013%20-%20v1.0.0.pkg",
       "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13013_icon.jpg",
       "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13013_bg.jpg",
-      "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/4K @ 60 FPS via DXVK) | Pre-configured fifasetup.ini & native DualSense button mapping | Dynamic stamina Adaptive Triggers & haptic vibration | Zero launcher UI — boots straight into FIFA 13"
+      "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/4K @ 60 FPS via DXVK) | Integrated FIFA 13 Mod Pack (updated patches, cards & custom audio) | Native DualSense button mapping, stamina Adaptive Triggers & Light Bar | Pre-configured fifasetup.ini & zero launcher UI"
     }
   ]
 }
