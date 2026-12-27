@@ -185,7 +185,7 @@ static int load_sysmod_handle(uint16_t id, const char *sprx_path) {
 static int  g_in_sandbox = -1;
 static char g_sandbox_word[64] = {0};
 
-#define NP_BGFT_HELPER_PORT 12826
+#define NP_BGFT_HELPER_PORT 12828
 #define NP_ELFLDR_PORT      9021
 
 static int  g_helper_ready = 0;
@@ -851,7 +851,6 @@ typedef struct {
 } NpProxySlot;
 
 static NpProxySlot     g_proxy_slots[NP_LOCAL_PROXY_SLOTS];
-static int             g_proxy_slot_next = 0;
 static pthread_mutex_t g_proxy_slot_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static char g_proxy_cdn_url[2048];
@@ -1136,6 +1135,38 @@ static bool np_try_worker_local_proxy(const char *pkg_url, char *out_local_url, 
     return ok;
 }
 
+static char g_last_bgft_tid[32];
+static char g_last_bgft_cid[64];
+
+bool np_poll_bgft_status(NpApp *app) {
+    if (!app || !g_last_bgft_tid[0]) {
+        if (app) app->bgft_active = false;
+        return false;
+    }
+    const char *key = g_last_bgft_cid[0] ? g_last_bgft_cid : g_last_bgft_tid;
+    if (!np_bgft_helper_ping()) return false;
+    char req[96], resp[192];
+    int rlen = snprintf(req, sizeof(req), "STATUS|%s\n", key);
+    if (rlen > 0 && tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rlen, resp, sizeof(resp))) {
+        if (strncmp(resp, "OK ", 3) == 0) {
+            unsigned long long dl = 0, tot = 0;
+            unsigned rem = 0;
+            char st[32] = {0};
+            if (sscanf(resp + 3, "%llu %llu %u %31s", &dl, &tot, &rem, st) >= 2 && tot > 0) {
+                strncpy(app->bgft_active_tid, g_last_bgft_tid, sizeof(app->bgft_active_tid) - 1);
+                strncpy(app->bgft_active_status, st[0] ? st : "Downloading", sizeof(app->bgft_active_status) - 1);
+                app->bgft_downloaded = (uint64_t)dl;
+                app->bgft_total = (uint64_t)tot;
+                app->bgft_remain_sec = (uint32_t)rem;
+                app->bgft_active = (dl < tot);
+                return app->bgft_active;
+            }
+        }
+    }
+    app->bgft_active = false;
+    return false;
+}
+
 static bool np_dpi_install_url(const char *pkg_url, const char *display_title,
                                const char *icon_url, char *err_buf, size_t err_cap) {
     if (!pkg_url || !pkg_url[0]) {
@@ -1237,6 +1268,10 @@ static bool np_dpi_install_url(const char *pkg_url, const char *display_title,
             fclose(bf);
         }
         if (rc == 0) {
+            if (pkg_info.content_id[0]) {
+                strncpy(g_last_bgft_cid, pkg_info.content_id, sizeof(g_last_bgft_cid) - 1);
+                g_last_bgft_cid[sizeof(g_last_bgft_cid) - 1] = '\0';
+            }
             return true;
         }
     }
@@ -1331,10 +1366,12 @@ static bool np_bgft_helper_watch_patch(const NpGame *game) {
     if (!game || !game->id[0] || !game->patch_url[0]) return false;
     if (!np_bgft_helper_ensure_started()) return false;
 
-    /* Keep direct Worker URL for background WATCH_PATCH so small delta updates work even if app is closed */
+    /* Use persistent mbedTLS helper proxy (1 Cloudflare request) so auto-patch works even when app is closed */
     char patch_target[512];
-    strncpy(patch_target, game->patch_url, sizeof(patch_target) - 1);
-    patch_target[sizeof(patch_target) - 1] = '\0';
+    if (!np_try_worker_local_proxy(game->patch_url, patch_target, sizeof(patch_target))) {
+        strncpy(patch_target, game->patch_url, sizeof(patch_target) - 1);
+        patch_target[sizeof(patch_target) - 1] = '\0';
+    }
 
     char icon_target[512];
     strncpy(icon_target, game->icon_url, sizeof(icon_target) - 1);
@@ -1382,7 +1419,11 @@ bool np_dpi_install_pkg(const NpGame *game, char *err_buf, size_t err_cap) {
         snprintf(err_buf, err_cap, "Empty PKG URL");
         return false;
     }
+    g_last_bgft_cid[0] = '\0';
+    strncpy(g_last_bgft_tid, game->id, sizeof(g_last_bgft_tid) - 1);
+    g_last_bgft_tid[sizeof(g_last_bgft_tid) - 1] = '\0';
     if (!np_dpi_install_url(game->pkg_url, game->title, game->icon_url, err_buf, err_cap)) {
+        g_last_bgft_tid[0] = '\0';
         return false;
     }
     /* Sony PS Store style: hand off delta patch watching to the persistent background helper daemon
@@ -2243,6 +2284,7 @@ static void maybe_clear_art_cache(const char *json, size_t len) {
 }
 
 bool np_fetch_catalog(NpApp *app) {
+    app->catalog_http_status = 0;
     const char *urls[2] = { app->catalog_url, app->backup_url };
     for (int u = 0; u < 2; u++) {
         if (!urls[u] || !urls[u][0]) continue;
@@ -2254,7 +2296,9 @@ bool np_fetch_catalog(NpApp *app) {
         uint8_t *buf = NULL;
         size_t len = 0;
         int status = 0;
-        if (np_http_get_mem(fetch_url, &buf, &len, &status) && buf && len > 10) {
+        bool ok = np_http_get_mem(fetch_url, &buf, &len, &status);
+        app->catalog_http_status = status;
+        if (ok && buf && status == 200 && len > 10) {
             maybe_clear_art_cache((const char *)buf, len);
             parse_catalog_json(app, (const char *)buf);
             if (app->game_count > 0) {
@@ -2265,8 +2309,8 @@ bool np_fetch_catalog(NpApp *app) {
                 snprintf(app->net_status, sizeof(app->net_status), "Online  |  %d Games", app->game_count);
                 return true;
             }
-            free(buf);
         }
+        free(buf);
     }
 
     const char *fallbacks[2] = { NP_CACHE_CATALOG, "/app0/assets/catalog.json" };
@@ -2317,8 +2361,15 @@ bool np_check_app_update(bool apply_if_newer, char *msg_buf, size_t msg_cap) {
     uint8_t *buf = NULL;
     size_t len = 0;
     int status = 0;
-    if (!np_http_get_mem(url, &buf, &len, &status) || !buf || len < 16) {
-        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Update check failed (offline)");
+    if (!np_http_get_mem(url, &buf, &len, &status) || !buf || status != 200 || len < 16) {
+        if (msg_buf && msg_cap) {
+            if (status == 429)
+                snprintf(msg_buf, msg_cap, "Server busy (HTTP 429) — try again shortly");
+            else if (status > 0)
+                snprintf(msg_buf, msg_cap, "Update check failed (HTTP %d)", status);
+            else
+                snprintf(msg_buf, msg_cap, "Update check failed (offline)");
+        }
         free(buf);
         return false;
     }
@@ -2331,7 +2382,7 @@ bool np_check_app_update(bool apply_if_newer, char *msg_buf, size_t msg_cap) {
     json_get_str((const char *)buf, (const char *)buf + len, "helper_url", helper_url, sizeof(helper_url));
     free(buf);
 
-    if (!remote_ver[0] || strcmp(remote_ver, NP_APP_VERSION) == 0) {
+    if (!remote_ver[0] || np_cmp_ver(NP_APP_VERSION, remote_ver) >= 0) {
         if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "NextPort v%s is up to date", NP_APP_VERSION);
         return false;
     }
@@ -2346,10 +2397,13 @@ bool np_check_app_update(bool apply_if_newer, char *msg_buf, size_t msg_cap) {
         return false;
     }
 
-    uint8_t *ebuf = NULL; size_t elen = 0;
-    if (!np_http_get_mem(eboot_url, &ebuf, &elen, NULL) || !ebuf || elen < 65536) {
+    uint8_t *ebuf = NULL; size_t elen = 0; int est = 0;
+    if (!np_http_get_mem(eboot_url, &ebuf, &elen, &est) || !ebuf || est != 200 || elen < 65536 ||
+        !((ebuf[0] == 0x54 && ebuf[1] == 0x14 && ebuf[2] == 0xF5 && ebuf[3] == 0xEE) ||
+          (ebuf[0] == 0x4F && ebuf[1] == 0x15 && ebuf[2] == 0x3D && ebuf[3] == 0x1D) ||
+          (ebuf[0] == 0x7F && ebuf[1] == 'E' && ebuf[2] == 'L' && ebuf[3] == 'F'))) {
         free(ebuf);
-        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Failed to download eboot.bin");
+        if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Failed to download valid eboot.bin (HTTP %d)", est);
         return false;
     }
     bool ok = write_atomic_exec("/data/homebrew/PPSA13099/eboot.bin", ebuf, elen);
@@ -2360,8 +2414,9 @@ bool np_check_app_update(bool apply_if_newer, char *msg_buf, size_t msg_cap) {
     }
 
     if (helper_url[0]) {
-        uint8_t *hbuf = NULL; size_t hlen = 0;
-        if (np_http_get_mem(helper_url, &hbuf, &hlen, NULL) && hbuf && hlen > 16384) {
+        uint8_t *hbuf = NULL; size_t hlen = 0; int hst = 0;
+        if (np_http_get_mem(helper_url, &hbuf, &hlen, &hst) && hbuf && hst == 200 && hlen > 16384 &&
+            hbuf[0] == 0x7F && hbuf[1] == 'E' && hbuf[2] == 'L' && hbuf[3] == 'F') {
             (void)write_atomic_exec("/data/homebrew/PPSA13099/assets/np_bgft_helper.elf", hbuf, hlen);
         }
         free(hbuf);
@@ -2374,6 +2429,7 @@ bool np_check_app_update(bool apply_if_newer, char *msg_buf, size_t msg_cap) {
 bool np_check_mandatory_update(NpApp *app) {
     if (!app) return false;
     app->force_update_required = false;
+    app->update_popup_open = false;
     app->force_update_busy = 0;
     app->force_update_done = 0;
     app->force_update_ver[0] = '\0';
@@ -2392,7 +2448,7 @@ bool np_check_mandatory_update(NpApp *app) {
 
     char remote_ver[32] = {0};
     char min_ver[32] = {0};
-    char notes[256] = {0};
+    char notes[512] = {0};
     json_get_str((const char *)buf, (const char *)buf + len, "version", remote_ver, sizeof(remote_ver));
     json_get_str((const char *)buf, (const char *)buf + len, "min_version", min_ver, sizeof(min_ver));
     json_get_str((const char *)buf, (const char *)buf + len, "notes", notes, sizeof(notes));
@@ -2400,12 +2456,14 @@ bool np_check_mandatory_update(NpApp *app) {
                        strstr((const char *)buf, "\"force\":true") != NULL);
     free(buf);
 
+    bool has_newer = (remote_ver[0] && np_cmp_ver(NP_APP_VERSION, remote_ver) < 0);
     bool need = false;
     if (min_ver[0] && np_cmp_ver(NP_APP_VERSION, min_ver) < 0) need = true;
-    if (force_flag && remote_ver[0] && np_cmp_ver(NP_APP_VERSION, remote_ver) < 0) need = true;
+    if (force_flag && has_newer) need = true;
 
-    if (need) {
-        app->force_update_required = true;
+    if (need || has_newer) {
+        app->force_update_required = need;
+        app->update_popup_open = true;
         strncpy(app->force_update_ver, remote_ver[0] ? remote_ver : min_ver, sizeof(app->force_update_ver) - 1);
         strncpy(app->force_update_notes, notes, sizeof(app->force_update_notes) - 1);
     }

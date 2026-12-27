@@ -31,8 +31,8 @@
 #include <mbedtls/platform_time.h>
 #include <mbedtls/ssl.h>
 
-#define NP_HELPER_PORT       12826
-#define NP_HELPER_PROXY_PORT 12827
+#define NP_HELPER_PORT       12828
+#define NP_HELPER_PROXY_PORT 12829
 #define NP_PROXY_SLOTS       8
 #define NP_HELPER_LOG        "/data/nextport/bgft_helper.log"
 
@@ -63,25 +63,52 @@ extern int sceKernelLoadStartModule(const char *path, size_t args, const void *a
                                     uint32_t flags, const void *opt, int *res);
 extern int sceKernelDlsym(int handle, const char *symbol, void **addr);
 
+typedef struct {
+    int32_t code, version;
+    char description[512];
+    char type[9];
+} NpInstallErrorInfo;
+
+typedef struct {
+    char status[16];
+    char src_type[8];
+    uint32_t remain_time;
+    uint64_t downloaded;
+    uint64_t initial_chunk;
+    uint64_t total;
+    uint32_t promote_progress;
+    NpInstallErrorInfo error;
+    int32_t local_copy_percent;
+    uint8_t copy_only;
+    char reserved[256];
+} NpInstallStatus;
+
 typedef int (*fn_app_inst_init_t)(void);
 typedef int (*fn_app_exists_t)(const char *title_id, int *exists);
 typedef int (*fn_app_install_pkg_t)(const char *pkg_path, int reserved);
 typedef int (*fn_install_by_pkg_t)(NpBgftMetaInfo *meta,
                                    NpAppInstallPkgInfo *pkg_info,
                                    NpPlayGoInfo *playgo);
+typedef int (*fn_install_status_t)(const char *content_id, NpInstallStatus *st);
 
 static fn_app_inst_init_t   g_fn_init = NULL;
 static fn_app_exists_t      g_fn_exists = NULL;
 static fn_app_install_pkg_t g_fn_install_pkg = NULL;
 static fn_install_by_pkg_t  g_fn_install_by_pkg = NULL;
+static fn_install_status_t  g_fn_install_status = NULL;
 static NpPlayGoInfo         g_playgo_info;
 
+static pthread_mutex_t g_log_lock = PTHREAD_MUTEX_INITIALIZER;
+
 static void log_line(const char *msg) {
+    pthread_mutex_lock(&g_log_lock);
     mkdir("/data/nextport", 0777);
     FILE *f = fopen(NP_HELPER_LOG, "ab");
-    if (!f) return;
-    fprintf(f, "%s\n", msg);
-    fclose(f);
+    if (f) {
+        fprintf(f, "%s\n", msg);
+        fclose(f);
+    }
+    pthread_mutex_unlock(&g_log_lock);
 }
 
 static void send_reply(int fd, const char *msg) {
@@ -110,10 +137,12 @@ static int load_appinst(void) {
         g_fn_exists = (fn_app_exists_t)dlsym(h, "sceAppInstUtilAppExists");
         g_fn_install_pkg = (fn_app_install_pkg_t)dlsym(h, "sceAppInstUtilAppInstallPkg");
         g_fn_install_by_pkg = (fn_install_by_pkg_t)dlsym(h, "sceAppInstUtilInstallByPackage");
+        g_fn_install_status = (fn_install_status_t)dlsym(h, "sceAppInstUtilGetInstallStatus");
         snprintf(lbuf, sizeof(lbuf),
-                 "DLSYM init=%p exists=%p pkg=%p bypkg=%p",
+                 "DLSYM init=%p exists=%p pkg=%p bypkg=%p stat=%p",
                  (void *)g_fn_init, (void *)g_fn_exists,
-                 (void *)g_fn_install_pkg, (void *)g_fn_install_by_pkg);
+                 (void *)g_fn_install_pkg, (void *)g_fn_install_by_pkg,
+                 (void *)g_fn_install_status);
         log_line(lbuf);
 
         if (g_fn_init) {
@@ -266,7 +295,7 @@ static int connect_tcp(const char *host, int port) {
     return fd;
 }
 
-#define NP_TLS_POOL_SIZE 6
+#define NP_TLS_POOL_SIZE 8
 typedef struct {
     int                 in_use;
     int                 valid;
@@ -406,6 +435,194 @@ static int send_all_fd(int fd, const void *buf, size_t len) {
     return 0;
 }
 
+/* --- 4-Way Parallel Range Fetcher for Large PKG Streams --- */
+#define NP_PAR_WORKERS 4
+#define NP_PAR_CHUNK   (2 * 1024 * 1024)
+
+typedef struct {
+    const char *host;
+    int         port;
+    const char *path;
+    uint64_t    start;
+    uint64_t    end;
+    uint8_t    *dst;
+    int         ok;
+} ParChunkJob;
+
+static void *par_chunk_worker(void *arg) {
+    ParChunkJob *j = (ParChunkJob *)arg;
+    j->ok = 0;
+    uint64_t expected = (j->end - j->start) + 1;
+    char *req = (char *)malloc(3072);
+    uint8_t *hbuf = (uint8_t *)malloc(8192);
+    if (!req || !hbuf) { free(req); free(hbuf); return NULL; }
+
+    int ulen = snprintf(req, 3072,
+                        "GET %s HTTP/1.1\r\n"
+                        "Host: %s\r\n"
+                        "User-Agent: NextPortStore/1.0\r\n"
+                        "Range: bytes=%llu-%llu\r\n"
+                        "Connection: keep-alive\r\n\r\n",
+                        j->path, j->host,
+                        (unsigned long long)j->start, (unsigned long long)j->end);
+
+    for (int attempt = 0; attempt < 2 && !j->ok; attempt++) {
+        TlsConn *tc = tls_pool_acquire(j->host, j->port);
+        if (!tc) break;
+
+        int woff = 0;
+        while (woff < ulen) {
+            int wn = mbedtls_ssl_write(&tc->ssl, (const unsigned char *)req + woff, (size_t)(ulen - woff));
+            if (wn == MBEDTLS_ERR_SSL_WANT_READ || wn == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+            if (wn <= 0) { woff = -1; break; }
+            woff += wn;
+        }
+        if (woff < 0) { tls_pool_release(tc, 0); continue; }
+
+        size_t hgot = 0;
+        char *hdr_end = NULL;
+        while (hgot + 1 < 8192) {
+            int rn = mbedtls_ssl_read(&tc->ssl, hbuf + hgot, 8192 - 1 - hgot);
+            if (rn == MBEDTLS_ERR_SSL_WANT_READ || rn == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+            if (rn <= 0) break;
+            hgot += (size_t)rn;
+            hbuf[hgot] = '\0';
+            hdr_end = strstr((char *)hbuf, "\r\n\r\n");
+            if (hdr_end) break;
+        }
+        if (!hdr_end) { tls_pool_release(tc, 0); continue; }
+
+        int status = 0;
+        const char *sp = strchr((char *)hbuf, ' ');
+        if (sp) status = atoi(sp + 1);
+        if (status < 200 || status >= 300) { tls_pool_release(tc, 0); break; }
+
+        int up_close = 0;
+        const char *hp = (const char *)hbuf;
+        while (hp < hdr_end) {
+            if (strncasecmp(hp, "Connection:", 11) == 0) {
+                const char *v = hp + 11;
+                while (*v == ' ' || *v == '\t') v++;
+                if (strncasecmp(v, "close", 5) == 0) up_close = 1;
+            }
+            const char *nl = strchr(hp, '\n');
+            if (!nl || nl >= hdr_end) break;
+            hp = nl + 1;
+        }
+
+        uint64_t got = 0;
+        size_t body_off = (size_t)((hdr_end + 4) - (char *)hbuf);
+        if (hgot > body_off) {
+            size_t extra = hgot - body_off;
+            if (extra > expected) extra = (size_t)expected;
+            memcpy(j->dst, hbuf + body_off, extra);
+            got += extra;
+        }
+        int err = 0;
+        while (got < expected) {
+            size_t want = (size_t)(expected - got);
+            if (want > 256 * 1024) want = 256 * 1024;
+            int rn = mbedtls_ssl_read(&tc->ssl, j->dst + got, want);
+            if (rn == MBEDTLS_ERR_SSL_WANT_READ || rn == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+            if (rn <= 0) { err = 1; break; }
+            got += (uint64_t)rn;
+        }
+        tls_pool_release(tc, (!err && got == expected && !up_close));
+        if (!err && got == expected) j->ok = 1;
+    }
+
+    free(hbuf);
+    free(req);
+    return NULL;
+}
+
+static void stream_parallel_range(int csock, const char *host, int port, const char *path,
+                                  uint64_t r_start, uint64_t r_end, uint64_t total_size, int has_range) {
+    uint64_t content_len = (r_end - r_start) + 1;
+    int sndbuf = 2 * 1024 * 1024;
+    (void)setsockopt(csock, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+    int one = 1;
+    (void)setsockopt(csock, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+
+    char out_hdr[512];
+    int ohlen;
+    if (has_range && total_size > 0) {
+        ohlen = snprintf(out_hdr, sizeof(out_hdr),
+                         "HTTP/1.1 206 Partial Content\r\n"
+                         "Content-Type: application/octet-stream\r\n"
+                         "Accept-Ranges: bytes\r\n"
+                         "Content-Range: bytes %llu-%llu/%llu\r\n"
+                         "Content-Length: %llu\r\n"
+                         "Connection: close\r\n\r\n",
+                         (unsigned long long)r_start, (unsigned long long)r_end,
+                         (unsigned long long)total_size, (unsigned long long)content_len);
+    } else {
+        ohlen = snprintf(out_hdr, sizeof(out_hdr),
+                         "HTTP/1.1 200 OK\r\n"
+                         "Content-Type: application/octet-stream\r\n"
+                         "Accept-Ranges: bytes\r\n"
+                         "Content-Length: %llu\r\n"
+                         "Connection: close\r\n\r\n",
+                         (unsigned long long)total_size);
+    }
+    if (send_all_fd(csock, out_hdr, (size_t)ohlen) != 0) return;
+
+    uint8_t *bufs[NP_PAR_WORKERS] = {0};
+    for (int i = 0; i < NP_PAR_WORKERS; i++) {
+        bufs[i] = (uint8_t *)malloc(NP_PAR_CHUNK);
+        if (!bufs[i]) {
+            for (int k = 0; k < i; k++) free(bufs[k]);
+            return;
+        }
+    }
+
+    uint64_t cur = r_start;
+    int broken = 0;
+    while (cur <= r_end && !broken) {
+        ParChunkJob jobs[NP_PAR_WORKERS];
+        pthread_t ths[NP_PAR_WORKERS];
+        int active = 0;
+
+        for (int i = 0; i < NP_PAR_WORKERS && cur <= r_end; i++) {
+            uint64_t cend = cur + NP_PAR_CHUNK - 1;
+            if (cend > r_end) cend = r_end;
+            jobs[i].host = host;
+            jobs[i].port = port;
+            jobs[i].path = path;
+            jobs[i].start = cur;
+            jobs[i].end = cend;
+            jobs[i].dst = bufs[i];
+            jobs[i].ok = 0;
+            cur = cend + 1;
+
+            pthread_attr_t attr;
+            pthread_attr_init(&attr);
+            pthread_attr_setstacksize(&attr, 256 * 1024);
+            if (pthread_create(&ths[i], &attr, par_chunk_worker, &jobs[i]) == 0) {
+                active++;
+            } else {
+                pthread_attr_destroy(&attr);
+                broken = 1;
+                break;
+            }
+            pthread_attr_destroy(&attr);
+        }
+
+        for (int i = 0; i < active; i++) {
+            pthread_join(ths[i], NULL);
+        }
+        if (broken) break;
+
+        for (int i = 0; i < active; i++) {
+            if (!jobs[i].ok) { broken = 1; break; }
+            size_t clen = (size_t)((jobs[i].end - jobs[i].start) + 1);
+            if (send_all_fd(csock, jobs[i].dst, clen) != 0) { broken = 1; break; }
+        }
+    }
+
+    for (int i = 0; i < NP_PAR_WORKERS; i++) free(bufs[i]);
+}
+
 static void *proxy_client_thread(void *arg) {
     int csock = (int)(intptr_t)arg;
     struct timeval tv = { 30, 0 };
@@ -494,6 +711,14 @@ static void *proxy_client_thread(void *arg) {
     const char *path = "/";
     if (parse_https_url(cdn_url, host, sizeof(host), &port, &path) != 0) {
         log_line("PROXY_ERR bad_url");
+        free(cdn_url);
+        close(csock);
+        return NULL;
+    }
+
+    /* Fast-path for large PKG streams (>= 2 MB): 4 parallel keep-alive TLS connections! */
+    if (total_size > 0 && content_len >= (2u * 1024u * 1024u)) {
+        stream_parallel_range(csock, host, port, path, r_start, r_end, total_size, has_range);
         free(cdn_url);
         close(csock);
         return NULL;
@@ -1045,6 +1270,29 @@ static void handle_client(int cfd) {
         } else {
             free(job);
             send_reply(cfd, "ERR THREAD\n");
+        }
+        return;
+    }
+
+    if (strncmp(buf, "STATUS|", 7) == 0) {
+        if (!g_fn_install_status) {
+            send_reply(cfd, "ERR NO_STATUS\n");
+            return;
+        }
+        const char *cid = buf + 7;
+        NpInstallStatus st;
+        memset(&st, 0, sizeof(st));
+        int rc = g_fn_install_status(cid, &st);
+        if (rc == 0 && st.total > 0) {
+            char rbuf[160];
+            snprintf(rbuf, sizeof(rbuf), "OK %llu %llu %u %s\n",
+                     (unsigned long long)st.downloaded,
+                     (unsigned long long)st.total,
+                     (unsigned)st.remain_time,
+                     st.status[0] ? st.status : "active");
+            send_reply(cfd, rbuf);
+        } else {
+            send_reply(cfd, "NONE\n");
         }
         return;
     }

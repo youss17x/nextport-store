@@ -429,7 +429,7 @@ static void *force_update_thread(void *arg) {
 
 static void handle_input(const NpPadState *pad) {
     const NpStrings *L = cur_lang();
-    if (g_app.force_update_required) {
+    if (g_app.force_update_required || g_app.update_popup_open) {
         if (!g_app.force_update_busy && !g_app.force_update_done && (pad->pressed & NP_BTN_CROSS)) {
             g_app.force_update_busy = 1;
             snprintf(g_app.force_update_msg, sizeof(g_app.force_update_msg),
@@ -443,6 +443,10 @@ static void handle_input(const NpPadState *pad) {
                 snprintf(g_app.force_update_msg, sizeof(g_app.force_update_msg),
                          "Failed to start updater — update via Prospero Store.");
             }
+        } else if (!g_app.force_update_required && !g_app.force_update_busy &&
+                   !g_app.force_update_done && (pad->pressed & NP_BTN_CIRCLE)) {
+            g_app.update_popup_open = false;
+            ui_feedback_back();
         }
         return;
     }
@@ -539,7 +543,22 @@ static void handle_input(const NpPadState *pad) {
     }
 
     if (g_app.page == NP_PAGE_DISCOVER) {
-        if (g_app.game_count <= 0) return;
+        if (g_app.game_count <= 0) {
+            if (pad->pressed & NP_BTN_TRIANGLE) {
+                ui_feedback_select();
+                show_toast("Retrying catalog...", false);
+                if (np_fetch_catalog(&g_app)) {
+                    rebuild_filter();
+                    show_toast("Catalog loaded!", false);
+                } else {
+                    ui_feedback_error();
+                    show_toast(g_app.catalog_http_status == 429
+                                   ? "Server busy (HTTP 429) — try again shortly"
+                                   : "Could not reach server", true);
+                }
+            }
+            return;
+        }
         if (pad->repeated & NP_BTN_LEFT) {
             if (g_app.disc_idx > 0) { g_app.disc_idx--; ui_feedback_move(); }
         } else if (pad->repeated & NP_BTN_RIGHT) {
@@ -751,7 +770,28 @@ static void render_ps5_topbar(void) {
 static void render_featured_page(void) {
     const NpStrings *L = cur_lang();
     if (g_app.game_count <= 0) {
-        np_text_draw(84, 340, L->no_games_cat, 42, true, np_rgba(255, 255, 255, 255));
+        int cw = 880, ch = 260;
+        int cx = (NP_SCREEN_W - cw) / 2, cy = 330;
+        draw_glass_panel(cx, cy, cw, ch, 28,
+                         np_rgba(44, 66, 108, 185), np_rgba(14, 22, 44, 220),
+                         np_rgba(195, 225, 255, 130), true);
+        const char *title = (g_app.catalog_http_status == 429)
+            ? "Server busy — daily limit reached (HTTP 429)"
+            : (g_app.catalog_http_status > 0
+                ? "Could not load catalog from server"
+                : "Could not connect to NextPort server");
+        int tw = np_text_measure(title, 28, true);
+        draw_shadow_text(cx + (cw - tw) / 2, cy + 44, cw - 60, title, 28, np_rgba(255, 255, 255, 255));
+        const char *hint = (g_app.catalog_http_status == 429)
+            ? "Please try again shortly or update NextPort Store to the latest version."
+            : "Check your PS5 internet connection and press Triangle to retry.";
+        int hw = np_text_measure(hint, 19, false);
+        np_text_draw(cx + (cw - hw) / 2, cy + 104, hint, 19, false, np_rgba(200, 222, 248, 235));
+        int bw = np_gfx_measure_ps_btn("TRI", "Retry");
+        draw_glass_panel(cx + (cw - (bw + 48)) / 2, cy + 168, bw + 48, 52, 26,
+                         np_rgba(45, 165, 255, 195), np_rgba(20, 95, 195, 210),
+                         np_rgba(185, 232, 255, 175), true);
+        np_gfx_draw_ps_btn(cx + (cw - bw) / 2, cy + 176, "TRI", "Retry");
         return;
     }
 
@@ -809,6 +849,34 @@ static void render_featured_page(void) {
     const char *sub = sel->features[0] ? sel->features : sel->description;
     if (sub && *sub) {
         np_text_draw_clipped(hx, by + 112, 980, sub, 22, false, np_rgba(220, 232, 248, 240));
+    }
+
+    /* Live PS5 BGFT download progress bar for the active game */
+    if (g_app.bgft_active && g_app.bgft_total > 0 && strcmp(sel->id, g_app.bgft_active_tid) == 0) {
+        int px = hx, py = by + 154, pw = 560, ph = 64;
+        draw_glass_panel(px, py, pw, ph, 18,
+                         np_rgba(24, 46, 86, 195), np_rgba(10, 18, 38, 225),
+                         np_rgba(110, 205, 255, 165), true);
+        double pct = (double)g_app.bgft_downloaded * 100.0 / (double)g_app.bgft_total;
+        if (pct > 100.0) pct = 100.0;
+        double dl_gb = (double)g_app.bgft_downloaded / (1024.0 * 1024.0 * 1024.0);
+        double tot_gb = (double)g_app.bgft_total / (1024.0 * 1024.0 * 1024.0);
+        char ptxt[128];
+        if (g_app.bgft_remain_sec > 0) {
+            snprintf(ptxt, sizeof(ptxt), "Downloading  %.0f%%  |  %.2f / %.2f GB  |  %um %02us",
+                     pct, dl_gb, tot_gb, g_app.bgft_remain_sec / 60u, g_app.bgft_remain_sec % 60u);
+        } else {
+            snprintf(ptxt, sizeof(ptxt), "Downloading  %.0f%%  |  %.2f / %.2f GB", pct, dl_gb, tot_gb);
+        }
+        np_text_draw_clipped(px + 18, py + 10, pw - 36, ptxt, 17, true, np_rgba(230, 245, 255, 255));
+        int bar_x = px + 18, bar_y = py + 40, bar_w = pw - 36, bar_h = 12;
+        np_gfx_round_rect(bar_x, bar_y, bar_w, bar_h, 6, np_rgba(255, 255, 255, 32));
+        int fill_w = (int)((double)bar_w * (pct / 100.0));
+        if (fill_w > 0) {
+            if (fill_w < 12) fill_w = 12;
+            if (fill_w > bar_w) fill_w = bar_w;
+            np_gfx_round_rect(bar_x, bar_y, fill_w, bar_h, 6, np_rgba(45, 185, 255, 255));
+        }
     }
 
     /* Game tiles float freely with NO background dock; selected tile gets crystal-glass frame */
@@ -1432,7 +1500,7 @@ static void render_settings_page(void) {
     if (g_app.logo.pixels) {
         np_gfx_draw_img_rounded(&g_app.logo, rx + 44, ry + rh - 80, 56, 56, 14, 255);
     }
-    np_text_draw(rx + 116, ry + rh - 63, "NEXTPORT STORE  v1.0.0", 23, true, np_rgba(255, 255, 255, 255));
+    np_text_draw(rx + 116, ry + rh - 63, "NEXTPORT STORE  v" NP_APP_VERSION, 23, true, np_rgba(255, 255, 255, 255));
 }
 
 static void draw_footer_glass_btn(int *px, int y, const char *sym, const char *lbl) {
@@ -1701,46 +1769,102 @@ static void *art_loader_thread(void *arg) {
 }
 
 static void render_force_update_gate(void) {
-    np_gfx_rect(0, 0, NP_SCREEN_W, NP_SCREEN_H, np_rgba(4, 8, 18, 220));
-    int mw = 920, mh = 380;
+    bool mandatory = g_app.force_update_required;
+    np_gfx_rect(0, 0, NP_SCREEN_W, NP_SCREEN_H, np_rgba(4, 8, 18, mandatory ? 222 : 185));
+    int mw = 980, mh = 510;
     int mx = (NP_SCREEN_W - mw) / 2;
     int my = (NP_SCREEN_H - mh) / 2;
     draw_glass_panel(mx, my, mw, mh, 32,
-                     np_rgba(44, 72, 122, 200), np_rgba(14, 22, 44, 232),
-                     g_app.force_update_done ? np_rgba(45, 235, 145, 220) : np_rgba(95, 195, 255, 210), true);
+                     np_rgba(44, 72, 122, 206), np_rgba(14, 22, 44, 236),
+                     g_app.force_update_done ? np_rgba(45, 235, 145, 225) : np_rgba(95, 195, 255, 215), true);
 
     char hdr[128];
-    snprintf(hdr, sizeof(hdr), "Update Required — NextPort Store v%s",
+    snprintf(hdr, sizeof(hdr), "%s — NextPort Store v%s",
+             mandatory ? "Update Required" : "New Update Available",
              g_app.force_update_ver[0] ? g_app.force_update_ver : "Latest");
-    int hw = np_text_measure(hdr, 32, true);
-    draw_shadow_text(mx + (mw - hw) / 2, my + 44, mw - 80, hdr, 32, np_rgba(255, 255, 255, 255));
+    int hw = np_text_measure(hdr, 31, true);
+    draw_shadow_text(mx + (mw - hw) / 2, my + 38, mw - 80, hdr, 31, np_rgba(255, 255, 255, 255));
 
     const char *sub = g_app.force_update_done
-        ? "Update installed! Close and reopen NextPort Store to continue."
-        : "This version is outdated. Please update to continue using NextPort Store.";
-    int sw = np_text_measure(sub, 20, false);
-    np_text_draw(mx + (mw - sw) / 2, my + 106, sub, 20, false, np_rgba(205, 225, 250, 240));
+        ? "Update installed! Close and reopen NextPort Store to apply."
+        : (mandatory
+            ? "This version is outdated. Please update to continue using NextPort Store."
+            : "A newer version is ready. Update now or press O to continue.");
+    int sw = np_text_measure(sub, 19, false);
+    np_text_draw(mx + (mw - sw) / 2, my + 90, sub, 19, false, np_rgba(205, 225, 250, 240));
+
+    /* What's New changelog glass box (supports '|' or '\n' separated bullet lines) */
+    int bx0 = mx + 54, by0 = my + 132, bw0 = mw - 108, bh0 = 200;
+    draw_glass_panel(bx0, by0, bw0, bh0, 20,
+                     np_rgba(12, 22, 42, 175), np_rgba(8, 14, 28, 205),
+                     np_rgba(155, 205, 255, 85), false);
+    np_text_draw(bx0 + 24, by0 + 16, "What's New:", 19, true, np_rgba(130, 215, 255, 255));
 
     if (g_app.force_update_notes[0]) {
-        np_text_draw_clipped(mx + 56, my + 152, mw - 112, g_app.force_update_notes,
-                             18, false, np_rgba(165, 198, 235, 225));
+        const char *p = g_app.force_update_notes;
+        int line = 0;
+        while (*p && line < 5) {
+            while (*p == ' ' || *p == '|' || *p == '\n' || *p == '\r') p++;
+            if (!*p) break;
+            const char *end = p;
+            while (*end && *end != '|' && *end != '\n' && *end != '\r') end++;
+            size_t n = (size_t)(end - p);
+            while (n > 0 && p[n - 1] == ' ') n--;
+            if (n > 0) {
+                char item[200];
+                if (n > sizeof(item) - 6) n = sizeof(item) - 6;
+                snprintf(item, sizeof(item), "• %.*s", (int)n, p);
+                np_text_draw_clipped(bx0 + 26, by0 + 48 + line * 28, bw0 - 52, item,
+                                     18, false, np_rgba(225, 238, 255, 240));
+                line++;
+            }
+            p = end;
+        }
+    } else {
+        np_text_draw(bx0 + 26, by0 + 52, "• Performance improvements and bug fixes.",
+                     18, false, np_rgba(210, 226, 248, 230));
     }
 
     if (g_app.force_update_msg[0]) {
         int mw2 = np_text_measure(g_app.force_update_msg, 20, true);
         uint32_t col = g_app.force_update_done ? np_rgba(75, 245, 165, 255) : np_rgba(140, 218, 255, 255);
-        np_text_draw(mx + (mw - mw2) / 2, my + 206, g_app.force_update_msg, 20, true, col);
+        np_text_draw(mx + (mw - mw2) / 2, my + 354, g_app.force_update_msg, 20, true, col);
     }
 
     if (!g_app.force_update_done) {
-        int bw = 340, bh = 68;
-        int bx = mx + (mw - bw) / 2;
-        int by = my + 264;
+        int by = my + 408;
         const char *lbl = g_app.force_update_busy ? "Updating..." : "Update Now (X)";
-        draw_crystal_active(bx, by, bw, bh, 34);
-        int tw = np_text_measure(lbl, 23, true);
-        np_text_draw(bx + (bw - tw) / 2, by + 20, lbl, 23, true, np_rgba(255, 255, 255, 255));
+        if (mandatory) {
+            int bw = 340, bh = 66;
+            int bx = mx + (mw - bw) / 2;
+            draw_crystal_active(bx, by, bw, bh, 33);
+            int tw = np_text_measure(lbl, 22, true);
+            np_text_draw(bx + (bw - tw) / 2, by + 20, lbl, 22, true, np_rgba(255, 255, 255, 255));
+        } else {
+            int bw1 = 310, bw2 = 240, gap = 28, bh = 66;
+            int bx1 = mx + (mw - (bw1 + gap + bw2)) / 2;
+            int bx2 = bx1 + bw1 + gap;
+            draw_crystal_active(bx1, by, bw1, bh, 33);
+            int tw1 = np_text_measure(lbl, 22, true);
+            np_text_draw(bx1 + (bw1 - tw1) / 2, by + 20, lbl, 22, true, np_rgba(255, 255, 255, 255));
+
+            draw_glass_panel(bx2, by, bw2, bh, 33,
+                             np_rgba(255, 255, 255, 26), np_rgba(18, 28, 48, 160),
+                             np_rgba(210, 232, 255, 95), false);
+            const char *lat = "Later (O)";
+            int tw2 = np_text_measure(lat, 21, true);
+            np_text_draw(bx2 + (bw2 - tw2) / 2, by + 21, lat, 21, true, np_rgba(230, 240, 255, 240));
+        }
     }
+}
+
+static void *bgft_status_thread(void *arg) {
+    (void)arg;
+    for (;;) {
+        sleep(1);
+        (void)np_poll_bgft_status(&g_app);
+    }
+    return NULL;
 }
 
 int main(void) {
@@ -1778,6 +1902,10 @@ int main(void) {
     if (pthread_create(&art_th, NULL, art_loader_thread, NULL) == 0) {
         pthread_detach(art_th);
     }
+    pthread_t st_th;
+    if (pthread_create(&st_th, NULL, bgft_status_thread, NULL) == 0) {
+        pthread_detach(st_th);
+    }
 
     NpPadState pad;
     memset(&pad, 0, sizeof(pad));
@@ -1808,7 +1936,7 @@ int main(void) {
         }
 
         render_ps5_footer();
-        if (g_app.force_update_required) render_force_update_gate();
+        if (g_app.force_update_required || g_app.update_popup_open) render_force_update_gate();
         else if (g_app.modal == NP_MODAL_DETAIL) render_detail_modal(sel);
         else if (g_app.modal == NP_MODAL_DOWNLOADING) render_download_modal();
         render_toast();

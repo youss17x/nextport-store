@@ -26,6 +26,9 @@ bool np_check_game_installed(const char *title_id);
 /* Refresh g->installed, g->installed_ver (from appmeta/param.json), and g->update_available. */
 void np_refresh_game_install_state(NpGame *g);
 
+/* Poll live PS5 BGFT download/install progress for the most recently queued title. */
+bool np_poll_bgft_status(NpApp *app);
+
 /* Load/Save config.json and favorites.json */
 void np_load_config(NpApp *app);
 void np_save_config(const NpApp *app);
