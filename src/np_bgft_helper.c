@@ -496,10 +496,10 @@ static int send_all_fd(int fd, const void *buf, size_t len) {
     return 0;
 }
 
-/* --- 6-Worker Sliding-Window Ring Buffer Pipeline (4 MB Chunks, Zero Batch Stalls) --- */
-#define NP_PAR_WORKERS 6
+/* --- 8-Worker Sliding-Window Ring Buffer Pipeline (4 MB Chunks, Zero Batch Stalls) --- */
+#define NP_PAR_WORKERS 8
 #define NP_PAR_CHUNK   (4 * 1024 * 1024)
-#define NP_RING_SLOTS  8
+#define NP_RING_SLOTS  12
 
 typedef struct {
     uint8_t *buf;
@@ -959,7 +959,7 @@ static void *proxy_client_thread(void *arg) {
         return NULL;
     }
 
-    /* Fast-path for large PKG streams (>= 2 MB): 4 parallel keep-alive TLS connections! */
+    /* Fast-path for large PKG streams (>= 2 MB): 8 parallel keep-alive TLS connections! */
     if (total_size > 0 && content_len >= (2u * 1024u * 1024u)) {
         stream_parallel_range(csock, host, port, path, r_start, r_end, total_size, has_range);
         free(cdn_url);
