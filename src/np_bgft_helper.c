@@ -114,6 +114,8 @@ typedef struct {
 
 typedef int (*fn_lnc_init_t)(void);
 typedef int (*fn_lnc_launch_t)(const char *tid, const char *argv[], NpLncAppParam *param);
+typedef int (*fn_lnc_get_app_id_t)(const char *tid);
+typedef int (*fn_lnc_kill_app_t)(int app_id);
 typedef int (*fn_user_init_t)(const void *param);
 typedef int (*fn_user_fg_t)(int32_t *uid);
 
@@ -125,6 +127,8 @@ static fn_install_by_pkg_t  g_fn_install_by_pkg = NULL;
 static fn_install_status_t  g_fn_install_status = NULL;
 static fn_lnc_init_t        g_fn_lnc_init = NULL;
 static fn_lnc_launch_t      g_fn_lnc_launch = NULL;
+static fn_lnc_get_app_id_t  g_fn_lnc_get_app_id = NULL;
+static fn_lnc_kill_app_t    g_fn_lnc_kill_app = NULL;
 static fn_user_init_t       g_fn_user_init = NULL;
 static fn_user_fg_t         g_fn_user_fg = NULL;
 static NpPlayGoInfo         g_playgo_info;
@@ -189,9 +193,13 @@ static int load_appinst(void) {
     if (hsys) {
         g_fn_lnc_init = (fn_lnc_init_t)dlsym(hsys, "sceLncUtilInitialize");
         g_fn_lnc_launch = (fn_lnc_launch_t)dlsym(hsys, "sceLncUtilLaunchApp");
+        g_fn_lnc_get_app_id = (fn_lnc_get_app_id_t)dlsym(hsys, "sceLncUtilGetAppId");
+        g_fn_lnc_kill_app = (fn_lnc_kill_app_t)dlsym(hsys, "sceLncUtilKillApp");
         if (g_fn_lnc_init) {
             int lrc = g_fn_lnc_init();
-            snprintf(lbuf, sizeof(lbuf), "LNC_INIT rc=0x%08x launch=%p", (unsigned)lrc, (void *)g_fn_lnc_launch);
+            snprintf(lbuf, sizeof(lbuf), "LNC_INIT rc=0x%08x launch=%p getid=%p kill=%p",
+                     (unsigned)lrc, (void *)g_fn_lnc_launch,
+                     (void *)g_fn_lnc_get_app_id, (void *)g_fn_lnc_kill_app);
             log_line(lbuf);
         }
     }
@@ -2158,6 +2166,29 @@ static void handle_client(int cfd) {
         char lbuf[160];
         snprintf(lbuf, sizeof(lbuf), "LAUNCH tid=%s uid=0x%08x rc=0x%08x", tid, (unsigned)uid, (unsigned)rc);
         log_line(lbuf);
+        if ((uint32_t)rc == 0x80940010u && strcmp(tid, "PPSA13099") != 0 &&
+            g_fn_lnc_get_app_id && g_fn_lnc_kill_app) {
+            int store_id = g_fn_lnc_get_app_id("PPSA13099");
+            snprintf(lbuf, sizeof(lbuf), "LAUNCH 0x80940010 -> killing store PPSA13099 app_id=%d", store_id);
+            log_line(lbuf);
+            if (store_id > 0) {
+                /* Reply OK before killing PPSA13099 so the Store doesn't show an error flash */
+                send_reply(cfd, "OK 0x00000000\n");
+                usleep(120000);
+                int krc = g_fn_lnc_kill_app(store_id);
+                snprintf(lbuf, sizeof(lbuf), "LAUNCH kill_store rc=0x%08x", (unsigned)krc);
+                log_line(lbuf);
+                for (int attempt = 0; attempt < 8; attempt++) {
+                    usleep(attempt == 0 ? 900000 : 500000);
+                    rc = g_fn_lnc_launch(tid, NULL, &param);
+                    snprintf(lbuf, sizeof(lbuf), "LAUNCH retry=%d tid=%s rc=0x%08x", attempt + 1, tid, (unsigned)rc);
+                    log_line(lbuf);
+                    if (rc >= 0) break;
+                    if ((uint32_t)rc != 0x80940010u && (uint32_t)rc != 0x8094000cu) break;
+                }
+                return;
+            }
+        }
         char rbuf[64];
         if (rc >= 0) snprintf(rbuf, sizeof(rbuf), "OK 0x%08x\n", (unsigned)rc);
         else snprintf(rbuf, sizeof(rbuf), "ERR 0x%08x\n", (unsigned)rc);
