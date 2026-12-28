@@ -1263,11 +1263,11 @@ typedef struct {
 
 static void *watch_patch_thread(void *arg) {
     WatchPatchJob *job = (WatchPatchJob *)arg;
-    /* Wait up to 45 minutes (675 * 4s) for Base PKG / previous patch step to finish installing,
-     * then wait 12s settle delay before auto-queuing the next delta patch (prevents CE-107527-2!). */
+    /* Wait up to 45 minutes (1350 * 2s) for Base PKG / previous patch step to finish installing,
+     * then wait 5s settle delay before auto-queuing the next delta patch (prevents CE-107527-2!). */
     int settled = 0;
-    for (int tries = 0; tries < 675; tries++) {
-        sleep(4);
+    for (int tries = 0; tries < 1350; tries++) {
+        sleep(2);
         /* 1. If we know the base Content ID, wait while PS5 BGFT is still downloading/copying it */
         if (job->base_cid[0] && g_fn_install_status) {
             NpInstallStatus st;
@@ -1291,11 +1291,10 @@ static void *watch_patch_thread(void *arg) {
             settled = 0;
             continue;
         }
-        /* 2. Give PS5 installer 12 seconds after param.json reaches expected version */
+        /* 2. Give PS5 installer 5 seconds after param.json reaches expected version */
         if (!settled) {
             settled = 1;
-            sleep(12);
-            continue;
+            sleep(5);
         }
         if (!g_fn_install_by_pkg) break;
 
@@ -1324,8 +1323,8 @@ static void *watch_patch_thread(void *arg) {
             break; /* Patch accepted by BGFT (or already patched) */
         }
         if ((unsigned)rc == 0x80b21401u) {
-            /* Base PKG still finalizing inside PS5 installer; wait 8s before next attempt */
-            sleep(8);
+            /* Base PKG still finalizing inside PS5 installer; wait 4s before next attempt */
+            sleep(4);
         }
     }
     free(job);
