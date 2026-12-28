@@ -348,7 +348,53 @@ static void trigger_install_worker(NpGame *g, void *(*fn)(void *)) {
     }
 }
 
+static bool np_check_free_space_for_game(const NpGame *g, bool use_usb, char *err_buf, size_t err_cap) {
+    if (!g || g->size_bytes == 0) return true;
+    double free_gb = use_usb ? g_usb_free_gb : g_int_free_gb;
+    /* Don't false-block if background storage scan hasn't populated yet */
+    if (free_gb <= 0.05) return true;
+    double need_gb = (double)g->size_bytes / (1024.0 * 1024.0 * 1024.0);
+    double req_gb  = need_gb + 0.5; /* 500 MB safety headroom */
+    if (free_gb < req_gb) {
+        if (err_buf && err_cap) {
+            const NpLangV7 *V7 = np_lang_v7_get(g_app.language, g_ps5_sys_lang);
+            const NpStrings *L = np_lang_get(g_app.language, g_ps5_sys_lang);
+            snprintf(err_buf, err_cap, V7->err_no_space,
+                     use_usb ? L->dl_usb : L->dl_internal, req_gb, free_gb);
+        }
+        return false;
+    }
+    return true;
+}
+
+static bool np_game_fw_badge(const NpGame *g, char *out, size_t cap) {
+    if (!g || !out || cap < 8) return false;
+    bool supports_1442 = (strstr(g->fw_note, "14.42") != NULL ||
+                          strstr(g->fw_note, "14.40") != NULL ||
+                          strstr(g->changelog, "14.42") != NULL ||
+                          strstr(g->changelog, "14.40") != NULL);
+    bool user_is_14xx = (g_app.ps5_fw[0] == '1' && g_app.ps5_fw[1] == '4' && g_app.ps5_fw[2] == '.');
+    if (user_is_14xx && !supports_1442 && !g->coming_soon) {
+        snprintf(out, cap, "FW 14.xx Pending");
+        return false; /* amber warning */
+    }
+    if (g_app.ps5_fw[0]) {
+        snprintf(out, cap, "FW %s OK", g_app.ps5_fw);
+    } else if (supports_1442) {
+        snprintf(out, cap, "FW 1.00-14.42");
+    } else {
+        snprintf(out, cap, "FW Ready");
+    }
+    return true; /* green OK */
+}
+
 static void trigger_smart_install(NpGame *g) {
+    char serr[160] = {0};
+    if (!np_check_free_space_for_game(g, false, serr, sizeof(serr))) {
+        ui_feedback_error();
+        show_toast(serr, true);
+        return;
+    }
     trigger_install_worker(g, smart_install_thread);
 }
 
@@ -359,6 +405,13 @@ static void trigger_patch_install(NpGame *g) {
 #if NP_ENABLE_DISK_DOWNLOAD
 static void start_disk_download_now(NpGame *g) {
     if (!g) return;
+    bool use_usb = (g_app.dl_disk == 2 && g_usb_connected);
+    char serr[160] = {0};
+    if (!np_check_free_space_for_game(g, use_usb, serr, sizeof(serr))) {
+        ui_feedback_error();
+        show_toast(serr, true);
+        return;
+    }
     if (np_start_pkg_download(&g_app, g)) {
         ui_feedback_install();
         show_toast(np_lang_get(g_app.language, g_ps5_sys_lang)->toast_dl_bg, false);
@@ -416,6 +469,9 @@ static void handle_game_activate(NpGame *g) {
             char msg[160];
             snprintf(msg, sizeof(msg), "Launching %s...", g->title);
             show_toast(msg, false);
+            /* Clean Sony PS5 exit (zero crash dialog) so SceLncService launches the game cleanly */
+            usleep(100000);
+            (void)sceSystemServiceLoadExec("exit", NULL);
         } else {
             ui_feedback_error();
             show_toast(lerr[0] ? lerr : "Could not launch game", true);
@@ -791,16 +847,35 @@ static void handle_input(const NpPadState *pad) {
     if (g_app.modal == NP_MODAL_MANAGE) {
         NpGame *g = active_game();
         if (pad->repeated & NP_BTN_UP) {
-            g_app.manage_sel = (g_app.manage_sel + 5) % 6;
+            g_app.manage_sel = (g_app.manage_sel + 6) % 7;
             ui_feedback_move();
         } else if (pad->repeated & NP_BTN_DOWN) {
-            g_app.manage_sel = (g_app.manage_sel + 1) % 6;
+            g_app.manage_sel = (g_app.manage_sel + 1) % 7;
             ui_feedback_move();
         } else if (pad->pressed & NP_BTN_CIRCLE) {
             g_app.modal = NP_MODAL_INFO;
             ui_feedback_back();
         } else if ((pad->pressed & NP_BTN_CROSS) && g) {
             if (g_app.manage_sel == 0) {
+                /* Verify Install & Quick Fix */
+                np_refresh_game_install_state(g);
+                if (g->update_available && g->patch_url[0]) {
+                    g_app.modal = NP_MODAL_NONE;
+                    trigger_patch_install(g);
+                    return;
+                }
+                char cmsg[192] = {0};
+                (void)np_clear_game_cache(g->data_dir, cmsg, sizeof(cmsg));
+                const NpLangV7 *V7 = np_lang_v7_get(g_app.language, g_ps5_sys_lang);
+                char vmsg[224];
+                snprintf(vmsg, sizeof(vmsg), V7->toast_verified,
+                         g->installed_ver[0] ? g->installed_ver : "OK");
+                ui_feedback_install();
+                show_toast(vmsg, false);
+                g_app.modal = NP_MODAL_NONE;
+                return;
+            }
+            if (g_app.manage_sel == 1) {
                 if (g_app.log_sending) return;
                 const NpLangV6 *V = cur_lang_v6();
                 g_app.log_status[0] = '\0';
@@ -817,12 +892,12 @@ static void handle_input(const NpPadState *pad) {
             }
             char msg[192] = {0};
             bool ok = false;
-            if (g_app.manage_sel == 1) {
+            if (g_app.manage_sel == 2) {
                 ok = np_repair_game(g->data_dir, msg, sizeof(msg));
-            } else if (g_app.manage_sel == 2) {
+            } else if (g_app.manage_sel == 3) {
                 ok = np_enable_safe_dxvk(g->data_dir, msg, sizeof(msg));
             } else {
-                int mode = g_app.manage_sel - 3; /* 0=app only, 1=keep saves, 2=full clean */
+                int mode = g_app.manage_sel - 4; /* 0=app only, 1=keep saves, 2=full clean */
                 ok = np_uninstall_game(g->id, mode, g->data_dir, msg, sizeof(msg));
                 if (ok) {
                     np_refresh_game_install_state(g);
@@ -1400,6 +1475,17 @@ static void render_featured_page(void) {
                          np_rgba(45, 175, 255, 210), np_rgba(20, 105, 210, 220),
                          np_rgba(185, 232, 255, 175), true);
         np_text_draw(next_x + 16, by + 5, pbadge, 15, true, np_rgba(255, 255, 255, 255));
+        next_x += pw + 12;
+    }
+    if (!sel->coming_soon) {
+        char fwb[48];
+        bool fw_ok = np_game_fw_badge(sel, fwb, sizeof(fwb));
+        int fww = np_text_measure(fwb, 15, true) + 30;
+        draw_glass_panel(next_x, by - 2, fww, 32, 16,
+                         fw_ok ? np_rgba(32, 190, 130, 195) : np_rgba(225, 148, 28, 210),
+                         fw_ok ? np_rgba(14, 125, 85, 210) : np_rgba(165, 92, 14, 220),
+                         fw_ok ? np_rgba(165, 255, 218, 165) : np_rgba(255, 226, 155, 185), true);
+        np_text_draw(next_x + 15, by + 5, fwb, 15, true, np_rgba(255, 255, 255, 255));
     }
 
     draw_shadow_text(hx, by + 44, 1080, sel->title, 50, np_rgba(255, 255, 255, 255));
@@ -2766,7 +2852,7 @@ static void render_manage_modal(const NpGame *g) {
     const NpStrings *L = cur_lang();
     const NpLangManage *M = cur_lang_mg();
     np_gfx_rect(0, 0, NP_SCREEN_W, NP_SCREEN_H, np_rgba(4, 8, 18, 200));
-    int mw = 980, mh = 612;
+    int mw = 980, mh = 690;
     int mx = (NP_SCREEN_W - mw) / 2;
     int my = (NP_SCREEN_H - mh) / 2;
     draw_glass_panel(mx, my, mw, mh, 32,
@@ -2775,10 +2861,25 @@ static void render_manage_modal(const NpGame *g) {
 
     char hdr[192];
     snprintf(hdr, sizeof(hdr), "%s — %s", M->title_manage, g->title);
-    draw_shadow_text(mx + 44, my + 26, mw - 88, hdr, 26, np_rgba(255, 255, 255, 255));
+    draw_shadow_text(mx + 44, my + 24, mw - 88, hdr, 26, np_rgba(255, 255, 255, 255));
+
+    /* Live Health Status line */
+    const NpLangV7 *V7 = np_lang_v7_get(g_app.language, g_ps5_sys_lang);
+    char health[224];
+    const char *latest_v = (g->patch_url[0] && g->patch_version[0]) ? g->patch_version : g->version;
+    if (g->update_available && g->patch_url[0]) {
+        snprintf(health, sizeof(health), V7->status_upd_avail,
+                 g->installed_ver[0] ? g->installed_ver : "Base", latest_v);
+    } else {
+        snprintf(health, sizeof(health), V7->status_healthy,
+                 g->installed_ver[0] ? g->installed_ver : "OK", latest_v);
+    }
+    np_text_draw_clipped(mx + 44, my + 58, mw - 88, health, 16, true,
+                         g->update_available ? np_rgba(120, 215, 255, 245) : np_rgba(110, 245, 175, 245));
 
     const NpLangV6 *V = cur_lang_v6();
-    const char *titles[6] = {
+    const char *titles[7] = {
+        g->update_available ? V7->opt_verify_update : V7->opt_verify,
         g_app.log_sending ? V->opt_sending_report : V->opt_send_report,
         V->opt_repair,
         V->opt_safe_dxvk,
@@ -2786,7 +2887,8 @@ static void render_manage_modal(const NpGame *g) {
         M->opt_uninst_keep,
         M->opt_uninst_full
     };
-    const char *subs[6] = {
+    const char *subs[7] = {
+        g->update_available ? V7->opt_verify_upd_sub : V7->opt_verify_sub,
         V->opt_send_report_sub,
         V->opt_repair_sub,
         V->opt_safe_dxvk_sub,
@@ -2795,25 +2897,25 @@ static void render_manage_modal(const NpGame *g) {
         M->opt_uninst_full_sub
     };
 
-    for (int i = 0; i < 6; i++) {
-        int ry = my + 78 + i * 76;
+    for (int i = 0; i < 7; i++) {
+        int ry = my + 90 + i * 74;
         bool sel = (i == g_app.manage_sel);
-        bool danger = (i == 5);
+        bool danger = (i == 6);
         if (sel) {
             if (danger) {
-                draw_glass_panel(mx + 44, ry, mw - 88, 66, 18,
+                draw_glass_panel(mx + 44, ry, mw - 88, 64, 18,
                                  np_rgba(195, 42, 62, 225), np_rgba(120, 18, 32, 235),
                                  np_rgba(255, 195, 205, 235), true);
             } else {
-                draw_crystal_active(mx + 44, ry, mw - 88, 66, 18);
+                draw_crystal_active(mx + 44, ry, mw - 88, 64, 18);
             }
         } else {
-            draw_glass_panel(mx + 44, ry, mw - 88, 66, 18,
+            draw_glass_panel(mx + 44, ry, mw - 88, 64, 18,
                              np_rgba(18, 28, 52, 175), np_rgba(10, 16, 34, 205),
                              danger ? np_rgba(255, 120, 135, 95) : np_rgba(185, 215, 255, 72), false);
         }
         np_text_draw_clipped(mx + 66, ry + 10, mw - 132, titles[i], 19, true, np_rgba(255, 255, 255, 255));
-        np_text_draw_clipped(mx + 66, ry + 38, mw - 132, subs[i], 15, false,
+        np_text_draw_clipped(mx + 66, ry + 37, mw - 132, subs[i], 15, false,
                              sel ? np_rgba(235, 246, 255, 245) : np_rgba(180, 205, 235, 220));
     }
 

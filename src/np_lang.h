@@ -993,4 +993,144 @@ static inline const NpLangV6 *np_lang_v6_get(int choice, int ps5_sys_lang) {
     return &k_lang_v6[idx];
 }
 
+typedef struct {
+    const char *err_no_space;      /* "%s", need_gb, free_gb */
+    const char *opt_verify;
+    const char *opt_verify_update;
+    const char *opt_verify_sub;
+    const char *opt_verify_upd_sub;
+    const char *toast_verified;    /* ver */
+    const char *status_healthy;    /* installed_ver, latest_ver */
+    const char *status_upd_avail;  /* installed_ver, latest_ver */
+} NpLangV7;
+
+static const NpLangV7 k_lang_v7[NP_LANG_STR_COUNT] = {
+    /* 0 -> EN */
+    { "Not enough %s space! Need %.1f GB (%.1f GB free)",
+      "Verify Install & Quick Fix", "Verify & Install Missing Update",
+      "Checks installed version & clears DXVK shader cache for smoother boot",
+      "Installs the latest FW/stability update for this game via PS5 BGFT",
+      "Verified OK (%s) — Shader cache cleaned!",
+      "Status: Healthy (%s)  •  Up to date (v%s)",
+      "Status: Installed %s  •  Update v%s available!" },
+    /* 1 -> DE */
+    { "Nicht genug %s-Speicher! Benötigt %.1f GB (%.1f GB frei)",
+      "Installation prüfen & Schnellreparatur", "Prüfen & fehlendes Update installieren",
+      "Prüft die installierte Version und leert den DXVK-Shader-Cache",
+      "Installiert das neueste FW-/Stabilitäts-Update über PS5 BGFT",
+      "Prüfung OK (%s) — Shader-Cache geleert!",
+      "Status: Gesund (%s)  •  Aktuell (v%s)",
+      "Status: Installiert %s  •  Update v%s verfügbar!" },
+    /* 2 -> ES */
+    { "¡Sin espacio %s suficiente! Necesita %.1f GB (%.1f GB libres)",
+      "Verificar instalación y arreglo rápido", "Verificar e instalar actualización",
+      "Comprueba la versión instalada y limpia la caché de shaders DXVK",
+      "Instala la última actualización de FW y estabilidad por PS5 BGFT",
+      "Verificado OK (%s) — ¡Caché de shaders limpiada!",
+      "Estado: Correcto (%s)  •  Actualizado (v%s)",
+      "Estado: Instalado %s  •  ¡Actualización v%s disponible!" },
+    /* 3 -> FR */
+    { "Espace %s insuffisant ! Requis %.1f Go (%.1f Go libres)",
+      "Vérifier l'installation et correctif rapide", "Vérifier et installer la MÀJ",
+      "Vérifie la version installée et vide le cache shaders DXVK",
+      "Installe la dernière mise à jour FW/stabilité via PS5 BGFT",
+      "Vérifié OK (%s) — Cache shaders nettoyé !",
+      "État : Sain (%s)  •  À jour (v%s)",
+      "État : Installé %s  •  MÀJ v%s disponible !" },
+    /* 4 -> IT */
+    { "Spazio %s insufficiente! Richiesti %.1f GB (%.1f GB liberi)",
+      "Verifica installazione e fix rapido", "Verifica e installa aggiornamento",
+      "Controlla la versione installata e pulisce la cache shader DXVK",
+      "Installa l'ultimo aggiornamento FW/stabilità tramite PS5 BGFT",
+      "Verificato OK (%s) — Cache shader pulita!",
+      "Stato: Sano (%s)  •  Aggiornato (v%s)",
+      "Stato: Installato %s  •  Aggiornamento v%s disponibile!" },
+    /* 5 -> NL */
+    { "Onvoldoende %s-ruimte! Nodig %.1f GB (%.1f GB vrij)",
+      "Installatie controleren & snelle fix", "Controleren & update installeren",
+      "Controleert de versie en wist de DXVK-shadercache voor betere start",
+      "Installeert de nieuwste FW-/stabiliteitsupdate via PS5 BGFT",
+      "Gecontroleerd OK (%s) — Shadercache gewist!",
+      "Status: Gezond (%s)  •  Actueel (v%s)",
+      "Status: Geïnstalleerd %s  •  Update v%s beschikbaar!" },
+    /* 6 -> PL */
+    { "Za mało miejsca (%s)! Wymagane %.1f GB (%.1f GB wolne)",
+      "Sprawdź instalację i szybka naprawa", "Sprawdź i zainstaluj aktualizację",
+      "Sprawdza wersję i czyści pamięć podręczną shaderów DXVK",
+      "Instaluje najnowszą aktualizację FW/stabilności przez PS5 BGFT",
+      "Sprawdzono OK (%s) — Cache shaderów wyczyszczony!",
+      "Status: OK (%s)  •  Aktualna (v%s)",
+      "Status: Zainstalowano %s  •  Dostępna aktualizacja v%s!" },
+    /* 7 -> PT-BR */
+    { "Espaço %s insuficiente! Precisa %.1f GB (%.1f GB livres)",
+      "Verificar instalação e correção rápida", "Verificar e instalar atualização",
+      "Verifica a versão instalada e limpa o cache de shaders DXVK",
+      "Instala a atualização mais recente de FW/estabilidade via PS5 BGFT",
+      "Verificado OK (%s) — Cache de shaders limpo!",
+      "Status: Saudável (%s)  •  Atualizado (v%s)",
+      "Status: Instalado %s  •  Atualização v%s disponível!" },
+    /* 8 -> PT-PT */
+    { "Espaço %s insuficiente! Necessita %.1f GB (%.1f GB livres)",
+      "Verificar instalação e correção rápida", "Verificar e instalar atualização",
+      "Verifica a versão instalada e limpa a cache de shaders DXVK",
+      "Instala a atualização mais recente de FW/estabilidade via PS5 BGFT",
+      "Verificado OK (%s) — Cache de shaders limpa!",
+      "Estado: Saudável (%s)  •  Atualizado (v%s)",
+      "Estado: Instalado %s  •  Atualização v%s disponível!" },
+    /* 9 -> RU */
+    { "Недостаточно места (%s)! Нужно %.1f ГБ (свободно %.1f ГБ)",
+      "Проверить установку и быстрый фикс", "Проверить и установить обновление",
+      "Проверяет версию и очищает кэш шейдеров DXVK для плавного запуска",
+      "Устанавливает последнее обновление FW/стабильности через PS5 BGFT",
+      "Проверка OK (%s) — Кэш шейдеров очищен!",
+      "Статус: В порядке (%s)  •  Актуально (v%s)",
+      "Статус: Установлено %s  •  Доступно обновление v%s!" },
+    /* 10 -> TR */
+    { "Yetersiz %s alanı! Gereken %.1f GB (%.1f GB boş)",
+      "Kurulumu Doğrula ve Hızlı Onarım", "Doğrula ve Eksik Güncellemeyi Kur",
+      "Kurulu sürümü kontrol eder ve DXVK shader önbelleğini temizler",
+      "PS5 BGFT üzerinden en son FW/kararlılık güncellemesini kurar",
+      "Doğrulandı OK (%s) — Shader önbelleği temizlendi!",
+      "Durum: Sağlıklı (%s)  •  Güncel (v%s)",
+      "Durum: Kurulu %s  •  v%s güncellemesi mevcut!" },
+    /* 11 -> AR */
+    { "المساحة غير كافية (%s)! تحتاج %.1f GB (المتاح %.1f GB)",
+      "فحص التثبيت وإصلاح سريع", "فحص وتثبيت التحديث الناقص",
+      "يتحقق من الإصدار المثبّت وينظف كاش شيدر DXVK لإقلاع أسرع",
+      "يثبّت أحدث تحديث للتوافق والاستقرار عبر PS5 BGFT",
+      "الفحص سليم (%s) — تم تنظيف كاش الشيدر!",
+      "الحالة: سليم (%s)  •  محدّث (v%s)",
+      "الحالة: مثبّت %s  •  يتوفر تحديث v%s!" },
+    /* 12 -> FA */
+    { "فضای %s کافی نیست! نیاز به %.1f GB (آزاد %.1f GB)",
+      "بررسی نصب و رفع سریع خطا", "بررسی و نصب آپدیت جدید",
+      "نسخه نصب‌شده را بررسی و کش شیدر DXVK را پاک می‌کند",
+      "جدیدترین آپدیت سازگاری و پایداری را از طریق PS5 BGFT نصب می‌کند",
+      "بررسی موفق (%s) — کش شیدر پاک شد!",
+      "وضعیت: سالم (%s)  •  به‌روز (v%s)",
+      "وضعیت: نصب‌شده %s  •  آپدیت v%s موجود است!" },
+    /* 13 -> ID */
+    { "Ruang %s tidak cukup! Butuh %.1f GB (%.1f GB tersisa)",
+      "Verifikasi Instalasi & Perbaikan Cepat", "Verifikasi & Pasang Pembaruan",
+      "Memeriksa versi terpasang & membersihkan cache shader DXVK",
+      "Memasang pembaruan FW/stabilitas terbaru melalui PS5 BGFT",
+      "Terverifikasi OK (%s) — Cache shader dibersihkan!",
+      "Status: Sehat (%s)  •  Terbaru (v%s)",
+      "Status: Terpasang %s  •  Pembaruan v%s tersedia!" },
+    /* 14 -> UR */
+    { "%s میں جگہ ناکافی ہے! %.1f GB درکار (%.1f GB خالی)",
+      "انسٹالیشن جانچ اور فوری مرمت", "جانچ اور تازہ اپ ڈیٹ انسٹال کریں",
+      "انسٹال ورژن جانچتا ہے اور DXVK شیڈر کیش صاف کرتا ہے",
+      "PS5 BGFT کے ذریعے تازہ ترین FW/استحکام اپ ڈیٹ انسٹال کرتا ہے",
+      "جانچ درست (%s) — شیڈر کیش صاف ہو گیا!",
+      "حالت: درست (%s)  •  تازہ ترین (v%s)",
+      "حالت: انسٹال %s  •  اپ ڈیٹ v%s دستیاب ہے!" }
+};
+
+static inline const NpLangV7 *np_lang_v7_get(int choice, int ps5_sys_lang) {
+    int idx = (choice <= 0) ? np_lang_from_ps5_sys(ps5_sys_lang) : (choice - 1);
+    if (idx < 0 || idx >= NP_LANG_STR_COUNT) idx = 0;
+    return &k_lang_v7[idx];
+}
+
 #endif /* NP_LANG_H */

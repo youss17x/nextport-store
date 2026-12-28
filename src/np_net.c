@@ -230,6 +230,7 @@ static int  g_helper_ready = 0;
 static int  g_helper_deploy_rc = -1;
 static int  g_self_jb_ok = 0;
 
+static bool tcp_send_recv_timeout(uint16_t port, const char *req, size_t req_len, char *resp, size_t resp_cap, int timeout_sec);
 static bool tcp_send_recv(uint16_t port, const char *req, size_t req_len, char *resp, size_t resp_cap);
 
 static bool np_bgft_helper_ping(void) {
@@ -243,9 +244,10 @@ static bool np_bgft_helper_ping_v3(void) {
     char resp[64];
     if (!tcp_send_recv(NP_BGFT_HELPER_PORT, "PING\n", 5, resp, sizeof(resp)))
         return false;
-    if (strstr(resp, "PONG v5") != NULL) return true;
-    if (strstr(resp, "PONG v2") != NULL || strstr(resp, "PONG v3") != NULL || strstr(resp, "PONG v4") != NULL) {
-        /* Older v2/v3/v4 resident helper supports QUIT — cleanly reload v5 in RAM without PS5 reboot! */
+    if (strstr(resp, "PONG v6") != NULL) return true;
+    if (strstr(resp, "PONG v2") != NULL || strstr(resp, "PONG v3") != NULL ||
+        strstr(resp, "PONG v4") != NULL || strstr(resp, "PONG v5") != NULL) {
+        /* Older v2-v5 resident helper supports QUIT — cleanly reload v6 in RAM without PS5 reboot! */
         char qresp[32];
         (void)tcp_send_recv(NP_BGFT_HELPER_PORT, "QUIT\n", 5, qresp, sizeof(qresp));
         usleep(250000);
@@ -365,6 +367,11 @@ static void sanitize_pipe_field(const char *src, char *dst, size_t cap) {
     dst[j] = '\0';
 }
 
+static char g_last_bgft_tid[32];
+static char g_last_bgft_cid[64];
+static bool helper_read_np_file(const char *name, char *out, size_t cap);
+static bool helper_write_np_file(const char *name, const char *compact_json);
+
 static bool np_bgft_helper_install_url(const char *url, const char *title, const char *icon_url,
                                        char *err_buf, size_t err_cap) {
     if (!np_bgft_helper_ensure_started()) return false;
@@ -377,10 +384,17 @@ static bool np_bgft_helper_install_url(const char *url, const char *title, const
     int rlen = snprintf(req, sizeof(req), "URL|%s|%s|%s\n", s_url, s_title, s_icon);
     if (rlen <= 0 || (size_t)rlen >= sizeof(req)) return false;
 
-    char resp[128];
-    if (!tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rlen, resp, sizeof(resp)))
+    char resp[192];
+    if (!tcp_send_recv_timeout(NP_BGFT_HELPER_PORT, req, (size_t)rlen, resp, sizeof(resp), 30))
         return false;
-    if (strncmp(resp, "OK", 2) == 0) return true;
+    if (strncmp(resp, "OK", 2) == 0) {
+        char rc_tok[32] = {0}, cid_tok[64] = {0};
+        if (sscanf(resp + 2, "%31s %63s", rc_tok, cid_tok) == 2 && cid_tok[0]) {
+            strncpy(g_last_bgft_cid, cid_tok, sizeof(g_last_bgft_cid) - 1);
+            g_last_bgft_cid[sizeof(g_last_bgft_cid) - 1] = '\0';
+        }
+        return true;
+    }
     if (err_buf && err_cap) {
         snprintf(err_buf, err_cap, "BGFT Helper: %s", resp);
     }
@@ -543,10 +557,8 @@ static void init_optional_bgft(void) {
 }
 
 bool np_net_init(void) {
-    (void)np_bgft_helper_jailbreak_self();
-    probe_sandbox_env();
-    g_data_fs_safe = -1;
-    ensure_dirs();
+    /* Load PS5 sysmodules (AppInstUtil, BGFT, SSL, HTTP2) BEFORE unsandboxing rootvnode,
+     * otherwise sceSysmoduleLoadModule returns 0x80020063 and SSL CA certs fail to load. */
     init_optional_appinst();
     init_optional_bgft();
 
@@ -573,6 +585,13 @@ bool np_net_init(void) {
             }
         }
     }
+
+    /* Now unsandbox onto real /data SSD so config/favorites/cache write safely (never tmpfs). */
+    (void)np_bgft_helper_jailbreak_self();
+    probe_sandbox_env();
+    g_data_fs_safe = -1;
+    ensure_dirs();
+
     FILE *lf = np_data_fs_safe() ? fopen(NP_DATA_DIR "/net.log", "wb") : NULL;
     if (lf) {
         fprintf(lf,
@@ -858,11 +877,12 @@ static bool np_resolve_pkg_url(const char *raw_url, char *out_url, size_t out_ca
     return true;
 }
 
-static bool tcp_send_recv(uint16_t port, const char *req, size_t req_len, char *resp, size_t resp_cap) {
+static bool tcp_send_recv_timeout(uint16_t port, const char *req, size_t req_len, char *resp, size_t resp_cap, int timeout_sec) {
     int s = socket(AF_INET, SOCK_STREAM, 0);
     if (s < 0) return false;
 
-    struct timeval tv = { 5, 0 };
+    if (timeout_sec < 1) timeout_sec = 5;
+    struct timeval tv = { timeout_sec, 0 };
     (void)setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     (void)setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
@@ -890,6 +910,10 @@ static bool tcp_send_recv(uint16_t port, const char *req, size_t req_len, char *
     resp[got] = '\0';
     close(s);
     return got > 0;
+}
+
+static bool tcp_send_recv(uint16_t port, const char *req, size_t req_len, char *resp, size_t resp_cap) {
+    return tcp_send_recv_timeout(port, req, req_len, resp, resp_cap, 5);
 }
 
 static void resolve_redirect_once(const char *in_url, const char *cookie, char *out_url, size_t out_cap);
@@ -1194,9 +1218,6 @@ static bool np_try_worker_local_proxy(const char *pkg_url, char *out_local_url, 
     return ok;
 }
 
-static char g_last_bgft_tid[32];
-static char g_last_bgft_cid[64];
-
 typedef struct {
     char tid[32];
     char cid[64];
@@ -1208,8 +1229,51 @@ static int             g_bgft_watch_count = 0;
 static bool            g_bgft_watch_loaded = false;
 static pthread_mutex_t g_bgft_watch_lock = PTHREAD_MUTEX_INITIALIZER;
 
+static void bgft_watch_parse_buf_locked(char *buf) {
+    if (!buf) return;
+    char *p = buf;
+    while (*p && g_bgft_watch_count < NP_MAX_BGFT_TRACK) {
+        char *eol = p;
+        while (*eol && *eol != '\n' && *eol != '\r' && *eol != '\t') eol++;
+        char saved = *eol;
+        *eol = '\0';
+        char *f1 = strchr(p, '|');
+        char *f2 = f1 ? strchr(f1 + 1, '|') : NULL;
+        if (f1 && f2) {
+            *f1 = '\0'; *f2 = '\0';
+            if (p[0]) {
+                bool dup = false;
+                for (int j = 0; j < g_bgft_watch_count; j++) {
+                    if (strcmp(g_bgft_watch[j].tid, p) == 0) { dup = true; break; }
+                }
+                if (!dup) {
+                    NpBgftWatchItem *it = &g_bgft_watch[g_bgft_watch_count++];
+                    memset(it, 0, sizeof(*it));
+                    strncpy(it->tid, p, sizeof(it->tid) - 1);
+                    strncpy(it->cid, f1 + 1, sizeof(it->cid) - 1);
+                    strncpy(it->title, f2 + 1, sizeof(it->title) - 1);
+                }
+            }
+        }
+        if (!saved) break;
+        p = eol + 1;
+        while (*p == '\n' || *p == '\r' || *p == '\t') p++;
+    }
+}
+
 static void bgft_watch_save_locked(void) {
-    if (!np_data_fs_safe()) return;
+    if (!np_data_fs_safe()) {
+        char buf[3072];
+        size_t off = 0;
+        for (int i = 0; i < g_bgft_watch_count && off + 256 < sizeof(buf); i++) {
+            int n = snprintf(buf + off, sizeof(buf) - off, "%s|%s|%s\t",
+                             g_bgft_watch[i].tid, g_bgft_watch[i].cid, g_bgft_watch[i].title);
+            if (n > 0) off += (size_t)n;
+        }
+        buf[off] = '\0';
+        (void)helper_write_np_file("bgft_watch.txt", buf);
+        return;
+    }
     FILE *f = fopen(NP_DATA_DIR "/bgft_watch.txt", "wb");
     if (!f) return;
     for (int i = 0; i < g_bgft_watch_count; i++) {
@@ -1220,25 +1284,23 @@ static void bgft_watch_save_locked(void) {
 
 static void bgft_watch_load_locked(void) {
     if (g_bgft_watch_loaded) return;
+    if (!np_data_fs_safe()) {
+        if (!np_bgft_helper_ping()) return; /* retry next poll once helper is up */
+        g_bgft_watch_loaded = true;
+        char hbuf[3584];
+        if (helper_read_np_file("bgft_watch.txt", hbuf, sizeof(hbuf))) {
+            bgft_watch_parse_buf_locked(hbuf);
+        }
+        return;
+    }
     g_bgft_watch_loaded = true;
     FILE *f = fopen(NP_DATA_DIR "/bgft_watch.txt", "rb");
     if (!f) return;
-    char line[300];
-    while (fgets(line, sizeof(line), f) && g_bgft_watch_count < NP_MAX_BGFT_TRACK) {
-        size_t n = strlen(line);
-        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
-        char *f1 = strchr(line, '|');
-        char *f2 = f1 ? strchr(f1 + 1, '|') : NULL;
-        if (!f1 || !f2) continue;
-        *f1 = '\0'; *f2 = '\0';
-        if (!line[0]) continue;
-        NpBgftWatchItem *it = &g_bgft_watch[g_bgft_watch_count++];
-        memset(it, 0, sizeof(*it));
-        strncpy(it->tid, line, sizeof(it->tid) - 1);
-        strncpy(it->cid, f1 + 1, sizeof(it->cid) - 1);
-        strncpy(it->title, f2 + 1, sizeof(it->title) - 1);
-    }
+    char fbuf[3584];
+    size_t n = fread(fbuf, 1, sizeof(fbuf) - 1, f);
     fclose(f);
+    fbuf[n] = '\0';
+    bgft_watch_parse_buf_locked(fbuf);
 }
 
 static void bgft_watch_register(const char *tid, const char *cid, const char *title) {
@@ -1339,7 +1401,7 @@ bool np_launch_game(const char *title_id, char *err_buf, size_t err_cap) {
         return false;
     }
     char req[64], resp[96];
-    int rlen = snprintf(req, sizeof(req), "LAUNCH|%s\n", title_id);
+    int rlen = snprintf(req, sizeof(req), "LAUNCH_EXIT|%s\n", title_id);
     if (rlen <= 0 || !tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rlen, resp, sizeof(resp))) {
         if (err_buf && err_cap) snprintf(err_buf, err_cap, "Could not reach launch helper");
         return false;
@@ -1622,7 +1684,19 @@ bool np_send_store_log_report(const char *ps5_fw, const NpNetDiag *diag,
                        (diag && diag->dpi_ok) ? "READY" : "OFF");
     if (off < 0) off = 0;
     if ((size_t)off < 2200) {
-        off += (int)read_file_tail_safe(NP_DATA_DIR "/bgft_helper.log", combined + off, 2200 - (size_t)off);
+        if (!np_data_fs_safe()) {
+            char hlog[2200];
+            if (helper_read_np_file("bgft_helper.log", hlog, sizeof(hlog))) {
+                size_t hl = strlen(hlog);
+                size_t avail = 2200 - (size_t)off - 1;
+                if (hl > avail) hl = avail;
+                memcpy(combined + off, hlog, hl);
+                off += (int)hl;
+                combined[off] = '\0';
+            }
+        } else {
+            off += (int)read_file_tail_safe(NP_DATA_DIR "/bgft_helper.log", combined + off, 2200 - (size_t)off);
+        }
     }
     off += snprintf(combined + off, 4096 - (size_t)off, "\n=== bgft.log (tail) ===\n");
     if ((size_t)off < 3950) {
@@ -3044,7 +3118,16 @@ bool np_check_game_installed(const char *title_id) {
     snprintf(path, sizeof(path), "/user/app/%s/app.pkg", title_id);
     if (stat(path, &st) == 0) return true;
     snprintf(path, sizeof(path), "/user/app/%s", title_id);
-    return stat(path, &st) == 0;
+    if (stat(path, &st) == 0) return true;
+    /* Fallback via unsandboxed helper (eboot.bin stays sandboxed so libSceSsl HTTPS works) */
+    if (np_bgft_helper_ensure_started()) {
+        char req[64], resp[64];
+        int rlen = snprintf(req, sizeof(req), "EXISTS|%s\n", title_id);
+        if (rlen > 0 && tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rlen, resp, sizeof(resp))) {
+            if (strncmp(resp, "OK 1", 4) == 0) return true;
+        }
+    }
+    return false;
 }
 
 static void np_parse_ver3(const char *s, int *v0, int *v1, int *v2) {
@@ -3306,57 +3389,103 @@ static void parse_catalog_json(NpApp *app, const char *json) {
     }
 }
 
+static bool helper_read_np_file(const char *name, char *out, size_t cap) {
+    if (!name || !out || cap < 4) return false;
+    char req[96], resp[4200];
+    int rlen = snprintf(req, sizeof(req), "READ_NP|%s\n", name);
+    if (rlen <= 0 || !tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rlen, resp, sizeof(resp)))
+        return false;
+    if (strncmp(resp, "OK\n", 3) != 0) return false;
+    const char *body = resp + 3;
+    size_t blen = strlen(body);
+    if (blen >= cap) blen = cap - 1;
+    memcpy(out, body, blen);
+    out[blen] = '\0';
+    return blen > 0;
+}
+
+static bool helper_write_np_file(const char *name, const char *compact_json) {
+    if (!name || !compact_json) return false;
+    char req[4200], resp[64];
+    int rlen = snprintf(req, sizeof(req), "WRITE_NP|%s|%s\n", name, compact_json);
+    if (rlen <= 0 || (size_t)rlen >= sizeof(req)) return false;
+    if (!tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rlen, resp, sizeof(resp)))
+        return false;
+    return strncmp(resp, "OK", 2) == 0;
+}
+
+static void parse_config_buf(NpApp *app, const char *buf, size_t n) {
+    char url[NP_MAX_URL];
+    if (json_get_str(buf, buf + n, "catalog_url", url, sizeof(url)) && url[0] &&
+        !strstr(url, "githubusercontent.com") && !strstr(url, "github.io")) {
+        strncpy(app->catalog_url, url, sizeof(app->catalog_url) - 1);
+    }
+    if (json_get_str(buf, buf + n, "backup_url", url, sizeof(url)) && url[0] &&
+        !strstr(url, "githubusercontent.com") && !strstr(url, "github.io")) {
+        strncpy(app->backup_url, url, sizeof(app->backup_url) - 1);
+    }
+    if (strstr(buf, "\"bgm_volume\"")) {
+        int v = (int)json_get_u64(buf, buf + n, "bgm_volume");
+        if (v >= 0 && v <= 100) app->bgm_volume = v;
+    }
+    if (strstr(buf, "\"pkg_dl_mode\"")) {
+        int m = (int)json_get_u64(buf, buf + n, "pkg_dl_mode");
+        if (m >= 0 && m <= 2) app->pkg_dl_mode = m;
+    }
+    if (strstr(buf, "\"dl_disk\"")) {
+        int d = (int)json_get_u64(buf, buf + n, "dl_disk");
+        if (d >= 0 && d <= 2) app->dl_disk = d;
+    }
+    if (strstr(buf, "\"delete_pkg_after\"")) {
+        app->delete_pkg_after = (json_get_u64(buf, buf + n, "delete_pkg_after") != 0);
+    }
+    if (strstr(buf, "\"language\"")) {
+        int l = (int)json_get_u64(buf, buf + n, "language");
+        if (l >= 0 && l < 16) app->language = l;
+    }
+}
+
 void np_load_config(NpApp *app) {
     ensure_dirs();
     strncpy(app->catalog_url, NP_DEFAULT_CATALOG_URL, sizeof(app->catalog_url) - 1);
     strncpy(app->backup_url, NP_DEFAULT_BACKUP_URL, sizeof(app->backup_url) - 1);
     app->bgm_volume = 100;
-    app->language = 0;          /* 0 = English */
+    app->language = 0;          /* 0 = Console language */
     app->pkg_dl_mode = 0;       /* 0 = Ask */
     app->dl_disk = 0;           /* 0 = Ask */
     app->delete_pkg_after = true;
 
     const char *paths[2] = { "/app0/assets/config.json", NP_CFG_PATH };
     for (int i = 0; i < 2; i++) {
+        if (i == 1 && !np_data_fs_safe()) {
+            char hbuf[2048];
+            if (helper_read_np_file("config.json", hbuf, sizeof(hbuf))) {
+                parse_config_buf(app, hbuf, strlen(hbuf));
+            }
+            continue;
+        }
         FILE *f = fopen(paths[i], "rb");
         if (!f) continue;
         char buf[2048];
         size_t n = fread(buf, 1, sizeof(buf) - 1, f);
         fclose(f);
         buf[n] = '\0';
-        char url[NP_MAX_URL];
-        if (json_get_str(buf, buf + n, "catalog_url", url, sizeof(url)) && url[0] &&
-            !strstr(url, "githubusercontent.com") && !strstr(url, "github.io")) {
-            strncpy(app->catalog_url, url, sizeof(app->catalog_url) - 1);
-        }
-        if (json_get_str(buf, buf + n, "backup_url", url, sizeof(url)) && url[0] &&
-            !strstr(url, "githubusercontent.com") && !strstr(url, "github.io")) {
-            strncpy(app->backup_url, url, sizeof(app->backup_url) - 1);
-        }
-        if (strstr(buf, "\"bgm_volume\"")) {
-            int v = (int)json_get_u64(buf, buf + n, "bgm_volume");
-            if (v >= 0 && v <= 100) app->bgm_volume = v;
-        }
-        if (strstr(buf, "\"pkg_dl_mode\"")) {
-            int m = (int)json_get_u64(buf, buf + n, "pkg_dl_mode");
-            if (m >= 0 && m <= 2) app->pkg_dl_mode = m;
-        }
-        if (strstr(buf, "\"dl_disk\"")) {
-            int d = (int)json_get_u64(buf, buf + n, "dl_disk");
-            if (d >= 0 && d <= 2) app->dl_disk = d;
-        }
-        if (strstr(buf, "\"delete_pkg_after\"")) {
-            app->delete_pkg_after = (json_get_u64(buf, buf + n, "delete_pkg_after") != 0);
-        }
-        if (strstr(buf, "\"language\"")) {
-            int l = (int)json_get_u64(buf, buf + n, "language");
-            if (l >= 0 && l < 16) app->language = l;
-        }
+        parse_config_buf(app, buf, n);
     }
 }
 
 void np_save_config(const NpApp *app) {
-    if (!np_data_fs_safe()) return;
+    if (!np_data_fs_safe()) {
+        char compact[1536];
+        snprintf(compact, sizeof(compact),
+                 "{\"catalog_url\":\"%s\",\"backup_url\":\"%s\",\"bgm_volume\":%d,"
+                 "\"language\":%d,\"pkg_dl_mode\":%d,\"dl_disk\":%d,\"delete_pkg_after\":%d}",
+                 app->catalog_url, app->backup_url,
+                 app->bgm_volume, app->language, app->pkg_dl_mode,
+                 app->dl_disk, app->delete_pkg_after ? 1 : 0);
+        (void)helper_write_np_file("config.json", compact);
+        return;
+    }
     ensure_dirs();
     FILE *f = fopen(NP_CFG_PATH, "wb");
     if (!f) return;
@@ -3377,12 +3506,19 @@ void np_save_config(const NpApp *app) {
 }
 
 void np_load_favorites(NpApp *app) {
-    FILE *f = fopen(NP_FAV_PATH, "rb");
-    if (!f) return;
     char buf[4096];
-    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
-    fclose(f);
-    buf[n] = '\0';
+    size_t n = 0;
+    if (!np_data_fs_safe()) {
+        if (!helper_read_np_file("favorites.json", buf, sizeof(buf))) return;
+        n = strlen(buf);
+    } else {
+        FILE *f = fopen(NP_FAV_PATH, "rb");
+        if (!f) return;
+        n = fread(buf, 1, sizeof(buf) - 1, f);
+        fclose(f);
+        buf[n] = '\0';
+    }
+    (void)n;
     for (int i = 0; i < app->game_count; i++) {
         char pat[48];
         snprintf(pat, sizeof(pat), "\"%s\"", app->games[i].id);
@@ -3391,7 +3527,22 @@ void np_load_favorites(NpApp *app) {
 }
 
 void np_save_favorites(const NpApp *app) {
-    if (!np_data_fs_safe()) return;
+    if (!np_data_fs_safe()) {
+        char compact[3800];
+        size_t pos = 0;
+        compact[pos++] = '[';
+        bool first = true;
+        for (int i = 0; i < app->game_count; i++) {
+            if (!app->games[i].favorite) continue;
+            pos += (size_t)snprintf(compact + pos, sizeof(compact) - pos, "%s\"%s\"",
+                                    first ? "" : ",", app->games[i].id);
+            first = false;
+            if (pos + 40 >= sizeof(compact)) break;
+        }
+        if (pos + 2 < sizeof(compact)) { compact[pos++] = ']'; compact[pos] = '\0'; }
+        (void)helper_write_np_file("favorites.json", compact);
+        return;
+    }
     ensure_dirs();
     FILE *f = fopen(NP_FAV_PATH, "wb");
     if (!f) return;
@@ -3551,6 +3702,45 @@ bool np_fetch_catalog(NpApp *app) {
     return false;
 }
 
+static bool helper_self_update_write(const char *dst_path, const uint8_t *data, size_t len) {
+    if (!dst_path || !data || len < 4096) return false;
+    if (!np_bgft_helper_ensure_started()) return false;
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s < 0) return false;
+    struct timeval tv = { 30, 0 };
+    (void)setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(NP_BGFT_HELPER_PORT);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(s, (struct sockaddr *)&addr, sizeof(addr)) < 0) { close(s); return false; }
+
+    char hdr[384];
+    int hlen = snprintf(hdr, sizeof(hdr), "SELF_UPDATE_WRITE|%s|%llu\n",
+                        dst_path, (unsigned long long)len);
+    if (hlen <= 0 || (size_t)hlen >= sizeof(hdr)) { close(s); return false; }
+    size_t sent = 0;
+    while (sent < (size_t)hlen) {
+        ssize_t n = send(s, hdr + sent, (size_t)hlen - sent, 0);
+        if (n <= 0) { close(s); return false; }
+        sent += (size_t)n;
+    }
+    sent = 0;
+    while (sent < len) {
+        size_t chunk = len - sent;
+        if (chunk > 16384) chunk = 16384;
+        ssize_t n = send(s, data + sent, chunk, 0);
+        if (n <= 0) { close(s); return false; }
+        sent += (size_t)n;
+    }
+    char resp[64] = {0};
+    ssize_t rn = recv(s, resp, sizeof(resp) - 1, 0);
+    close(s);
+    return (rn > 0 && strncmp(resp, "OK", 2) == 0);
+}
+
 static bool write_atomic_exec(const char *dst_path, const uint8_t *data, size_t len) {
     if (!dst_path || !data || len < 4096) return false;
     char tmp_path[512];
@@ -3589,6 +3779,9 @@ bool np_check_app_update(bool apply_if_newer, char *msg_buf, size_t msg_cap) {
     char helper_url[NP_MAX_URL] = {0};
     json_get_str((const char *)buf, (const char *)buf + len, "version", remote_ver, sizeof(remote_ver));
     json_get_str((const char *)buf, (const char *)buf + len, "eboot_url", eboot_url, sizeof(eboot_url));
+    if (!eboot_url[0]) {
+        json_get_str((const char *)buf, (const char *)buf + len, "url", eboot_url, sizeof(eboot_url));
+    }
     json_get_str((const char *)buf, (const char *)buf + len, "helper_url", helper_url, sizeof(helper_url));
     free(buf);
 
@@ -3643,9 +3836,12 @@ bool np_check_app_update(bool apply_if_newer, char *msg_buf, size_t msg_cap) {
     }
     char eboot_dst[300];
     snprintf(eboot_dst, sizeof(eboot_dst), "%s/eboot.bin", app_dir);
-    bool ok = write_atomic_exec(eboot_dst, ebuf, elen);
+    bool ok = np_data_fs_safe() ? write_atomic_exec(eboot_dst, ebuf, elen) : false;
     if (!ok) {
-        /* Fallback via unsandboxed helper for installs on /mnt/usb0 or /mnt/ext0 */
+        ok = helper_self_update_write(eboot_dst, ebuf, elen);
+    }
+    if (!ok) {
+        /* Legacy fallback via unsandboxed helper for older helper versions */
         const char *tmp_e = NP_DATA_DIR "/.eboot_upd.tmp";
         if (write_atomic_exec(tmp_e, ebuf, elen)) {
             char req[384], resp[64];
@@ -3671,7 +3867,9 @@ bool np_check_app_update(bool apply_if_newer, char *msg_buf, size_t msg_cap) {
             hbuf[0] == 0x7F && hbuf[1] == 'E' && hbuf[2] == 'L' && hbuf[3] == 'F') {
             char helper_dst[300];
             snprintf(helper_dst, sizeof(helper_dst), "%s/assets/np_bgft_helper.elf", app_dir);
-            if (!write_atomic_exec(helper_dst, hbuf, hlen)) {
+            bool hok = np_data_fs_safe() ? write_atomic_exec(helper_dst, hbuf, hlen) : false;
+            if (!hok) hok = helper_self_update_write(helper_dst, hbuf, hlen);
+            if (!hok) {
                 const char *tmp_h = NP_DATA_DIR "/.helper_upd.tmp";
                 if (write_atomic_exec(tmp_h, hbuf, hlen)) {
                     char req[384], resp[64];
@@ -3716,6 +3914,9 @@ bool np_check_mandatory_update(NpApp *app) {
     json_get_str((const char *)buf, (const char *)buf + len, "version", remote_ver, sizeof(remote_ver));
     json_get_str((const char *)buf, (const char *)buf + len, "min_version", min_ver, sizeof(min_ver));
     json_get_str((const char *)buf, (const char *)buf + len, "notes", notes, sizeof(notes));
+    if (!notes[0]) {
+        json_get_str((const char *)buf, (const char *)buf + len, "changelog", notes, sizeof(notes));
+    }
     bool force_flag = (strstr((const char *)buf, "\"force\": true") != NULL ||
                        strstr((const char *)buf, "\"force\":true") != NULL);
     free(buf);

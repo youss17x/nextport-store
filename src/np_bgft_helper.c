@@ -129,6 +129,7 @@ static fn_lnc_init_t        g_fn_lnc_init = NULL;
 static fn_lnc_launch_t      g_fn_lnc_launch = NULL;
 static fn_lnc_get_app_id_t  g_fn_lnc_get_app_id = NULL;
 static fn_lnc_kill_app_t    g_fn_lnc_kill_app = NULL;
+static volatile pid_t       g_store_pid = 0;
 static fn_user_init_t       g_fn_user_init = NULL;
 static fn_user_fg_t         g_fn_user_fg = NULL;
 static NpPlayGoInfo         g_playgo_info;
@@ -1652,11 +1653,13 @@ static void handle_client(int cfd) {
     if (got == 0) return;
     buf[got] = '\0';
 
+    char *nl_raw = (char *)memchr(buf, '\n', got);
+    size_t hdr_consumed = nl_raw ? (size_t)((nl_raw + 1) - buf) : got;
     char *nl = strpbrk(buf, "\r\n");
     if (nl) *nl = '\0';
 
     if (strcmp(buf, "PING") == 0) {
-        send_reply(cfd, "PONG v5\n");
+        send_reply(cfd, "PONG v6\n");
         return;
     }
 
@@ -1666,12 +1669,78 @@ static void handle_client(int cfd) {
         _exit(0);
     }
 
+    if (strncmp(buf, "READ_NP|", 8) == 0) {
+        const char *name = buf + 8;
+        if (strcmp(name, "config.json") != 0 && strcmp(name, "favorites.json") != 0 &&
+            strcmp(name, "bgft_watch.txt") != 0 && strcmp(name, "bgft_helper.log") != 0) {
+            send_reply(cfd, "ERR BAD_NAME\n");
+            return;
+        }
+        char fpath[128];
+        snprintf(fpath, sizeof(fpath), "/data/nextport/%s", name);
+        FILE *fp = fopen(fpath, "rb");
+        if (!fp) {
+            send_reply(cfd, "ERR NOFILE\n");
+            return;
+        }
+        if (strcmp(name, "bgft_helper.log") == 0) {
+            if (fseek(fp, 0, SEEK_END) == 0) {
+                long fsz = ftell(fp);
+                if (fsz > 3500) fseek(fp, fsz - 3500, SEEK_SET);
+                else fseek(fp, 0, SEEK_SET);
+            }
+        }
+        char fbuf[4096];
+        size_t rn = fread(fbuf, 1, sizeof(fbuf) - 1, fp);
+        fclose(fp);
+        fbuf[rn] = '\0';
+        send_reply(cfd, "OK\n");
+        if (rn > 0) (void)send(cfd, fbuf, rn, 0);
+        return;
+    }
+
+    if (strncmp(buf, "WRITE_NP|", 9) == 0) {
+        char *name = buf + 9;
+        char *sep = strchr(name, '|');
+        if (!sep) { send_reply(cfd, "ERR BAD_FMT\n"); return; }
+        *sep = '\0';
+        char *payload = sep + 1;
+        if (strcmp(name, "config.json") != 0 && strcmp(name, "favorites.json") != 0 &&
+            strcmp(name, "bgft_watch.txt") != 0) {
+            send_reply(cfd, "ERR BAD_NAME\n");
+            return;
+        }
+        if (strcmp(name, "bgft_watch.txt") == 0) {
+            for (char *p = payload; *p; p++) {
+                if (*p == '\t') *p = '\n';
+            }
+        }
+        mkdir("/data/nextport", 0777);
+        char fpath[128], tmp[144];
+        snprintf(fpath, sizeof(fpath), "/data/nextport/%s", name);
+        snprintf(tmp, sizeof(tmp), "/data/nextport/%s.tmp", name);
+        FILE *fp = fopen(tmp, "wb");
+        if (!fp) { send_reply(cfd, "ERR OPEN\n"); return; }
+        size_t plen = strlen(payload);
+        size_t wn = fwrite(payload, 1, plen, fp);
+        fclose(fp);
+        if (wn == plen && rename(tmp, fpath) == 0) {
+            chmod(fpath, 0666);
+            send_reply(cfd, "OK\n");
+        } else {
+            unlink(tmp);
+            send_reply(cfd, "ERR WRITE\n");
+        }
+        return;
+    }
+
     if (strncmp(buf, "JAILBREAK|", 10) == 0) {
         pid_t target_pid = (pid_t)strtol(buf + 10, NULL, 10);
         if (target_pid <= 0) {
             send_reply(cfd, "ERR BAD_PID\n");
             return;
         }
+        g_store_pid = target_pid;
         uint8_t full_caps[16];
         memset(full_caps, 0xff, sizeof(full_caps));
         int err = 0;
@@ -1739,14 +1808,18 @@ static void handle_client(int cfd) {
         int rc = g_fn_install_by_pkg(&meta, &pkg_info, &g_playgo_info);
         pthread_mutex_unlock(&g_bgft_lock);
 
-        char lbuf[320];
-        snprintf(lbuf, sizeof(lbuf), "URL rc=0x%08x title=%.200s",
-                 (unsigned)rc, title);
+        char lbuf[360];
+        snprintf(lbuf, sizeof(lbuf), "URL rc=0x%08x cid=%.48s title=%.200s",
+                 (unsigned)rc, pkg_info.content_id[0] ? pkg_info.content_id : "-", title);
         log_line(lbuf);
 
-        char rbuf[64];
+        char rbuf[160];
         if (rc == 0) {
-            snprintf(rbuf, sizeof(rbuf), "OK 0x%08x\n", (unsigned)rc);
+            if (pkg_info.content_id[0]) {
+                snprintf(rbuf, sizeof(rbuf), "OK 0x%08x %s\n", (unsigned)rc, pkg_info.content_id);
+            } else {
+                snprintf(rbuf, sizeof(rbuf), "OK 0x%08x\n", (unsigned)rc);
+            }
         } else {
             snprintf(rbuf, sizeof(rbuf), "ERR 0x%08x\n", (unsigned)rc);
         }
@@ -2102,6 +2175,55 @@ static void handle_client(int cfd) {
         return;
     }
 
+    if (strncmp(buf, "SELF_UPDATE_WRITE|", 18) == 0) {
+        char *dst = buf + 18;
+        char *ls = strchr(dst, '|');
+        if (!ls) { send_reply(cfd, "ERR BAD_ARGS\n"); return; }
+        *ls++ = '\0';
+        size_t total_len = (size_t)strtoull(ls, NULL, 10);
+        size_t dlen = strlen(dst);
+        int valid_dst = (dst[0] == '/' && !strstr(dst, "..") &&
+                         ((dlen > 10 && strcmp(dst + dlen - 10, "/eboot.bin") == 0) ||
+                          (dlen > 26 && strcmp(dst + dlen - 26, "/assets/np_bgft_helper.elf") == 0)));
+        if (!valid_dst || total_len < 4096 || total_len > 16u * 1024u * 1024u) {
+            send_reply(cfd, "ERR BAD_ARGS\n");
+            return;
+        }
+        struct timeval tv30 = { 30, 0 };
+        (void)setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv30, sizeof(tv30));
+        char tmp_dst[320];
+        snprintf(tmp_dst, sizeof(tmp_dst), "%s.new", dst);
+        FILE *out = fopen(tmp_dst, "wb");
+        if (!out) { send_reply(cfd, "ERR OPEN\n"); return; }
+        size_t written = 0;
+        if (got > hdr_consumed) {
+            size_t init_n = got - hdr_consumed;
+            if (init_n > total_len) init_n = total_len;
+            if (fwrite(buf + hdr_consumed, 1, init_n, out) == init_n) written += init_n;
+        }
+        uint8_t chunk[16384];
+        while (written < total_len) {
+            size_t want = total_len - written;
+            if (want > sizeof(chunk)) want = sizeof(chunk);
+            ssize_t rn = recv(cfd, chunk, want, 0);
+            if (rn <= 0) break;
+            if (fwrite(chunk, 1, (size_t)rn, out) != (size_t)rn) break;
+            written += (size_t)rn;
+        }
+        fclose(out);
+        if (written == total_len) {
+            chmod(tmp_dst, 0755);
+            if (rename(tmp_dst, dst) == 0) {
+                log_line("SELF_UPDATE_WRITE OK");
+                send_reply(cfd, "OK\n");
+                return;
+            }
+        }
+        unlink(tmp_dst);
+        send_reply(cfd, "ERR WRITE\n");
+        return;
+    }
+
     if (strncmp(buf, "SELF_UPDATE_COPY|", 17) == 0) {
         char *src = buf + 17;
         char *dst = strchr(src, '|');
@@ -2147,6 +2269,40 @@ static void handle_client(int cfd) {
         return;
     }
 
+    if (strncmp(buf, "LAUNCH_EXIT|", 12) == 0) {
+        if (!g_fn_lnc_launch) {
+            send_reply(cfd, "ERR NO_LNC\n");
+            return;
+        }
+        char tid[32];
+        strncpy(tid, buf + 12, sizeof(tid) - 1);
+        tid[sizeof(tid) - 1] = '\0';
+        int32_t uid = 0x10000000;
+        if (g_fn_user_fg) {
+            int32_t fg = 0;
+            if (g_fn_user_fg(&fg) == 0 && fg != 0) uid = fg;
+        }
+        /* Reply OK and half-close immediately so tcp_send_recv returns and Store calls _exit(0) */
+        send_reply(cfd, "OK\n");
+        shutdown(cfd, SHUT_WR);
+        NpLncAppParam param;
+        memset(&param, 0, sizeof(param));
+        param.size = sizeof(param);
+        param.user_id = uid;
+        const char *empty_argv[] = { NULL };
+        char lbuf[160];
+        for (int attempt = 0; attempt < 6; attempt++) {
+            usleep(attempt == 0 ? 1100000 : 500000);
+            int rc = g_fn_lnc_launch(tid, empty_argv, &param);
+            snprintf(lbuf, sizeof(lbuf), "LAUNCH_EXIT try=%d tid=%s uid=0x%08x rc=0x%08x",
+                     attempt + 1, tid, (unsigned)uid, (unsigned)rc);
+            log_line(lbuf);
+            if (rc >= 0) break;
+            if ((uint32_t)rc != 0x80940010u && (uint32_t)rc != 0x8094000cu) break;
+        }
+        return;
+    }
+
     if (strncmp(buf, "LAUNCH|", 7) == 0) {
         if (!g_fn_lnc_launch) {
             send_reply(cfd, "ERR NO_LNC\n");
@@ -2162,33 +2318,11 @@ static void handle_client(int cfd) {
         memset(&param, 0, sizeof(param));
         param.size = sizeof(param);
         param.user_id = uid;
-        int rc = g_fn_lnc_launch(tid, NULL, &param);
+        const char *empty_argv[] = { NULL };
+        int rc = g_fn_lnc_launch(tid, empty_argv, &param);
         char lbuf[160];
         snprintf(lbuf, sizeof(lbuf), "LAUNCH tid=%s uid=0x%08x rc=0x%08x", tid, (unsigned)uid, (unsigned)rc);
         log_line(lbuf);
-        if ((uint32_t)rc == 0x80940010u && strcmp(tid, "PPSA13099") != 0 &&
-            g_fn_lnc_get_app_id && g_fn_lnc_kill_app) {
-            int store_id = g_fn_lnc_get_app_id("PPSA13099");
-            snprintf(lbuf, sizeof(lbuf), "LAUNCH 0x80940010 -> killing store PPSA13099 app_id=%d", store_id);
-            log_line(lbuf);
-            if (store_id > 0) {
-                /* Reply OK before killing PPSA13099 so the Store doesn't show an error flash */
-                send_reply(cfd, "OK 0x00000000\n");
-                usleep(120000);
-                int krc = g_fn_lnc_kill_app(store_id);
-                snprintf(lbuf, sizeof(lbuf), "LAUNCH kill_store rc=0x%08x", (unsigned)krc);
-                log_line(lbuf);
-                for (int attempt = 0; attempt < 8; attempt++) {
-                    usleep(attempt == 0 ? 900000 : 500000);
-                    rc = g_fn_lnc_launch(tid, NULL, &param);
-                    snprintf(lbuf, sizeof(lbuf), "LAUNCH retry=%d tid=%s rc=0x%08x", attempt + 1, tid, (unsigned)rc);
-                    log_line(lbuf);
-                    if (rc >= 0) break;
-                    if ((uint32_t)rc != 0x80940010u && (uint32_t)rc != 0x8094000cu) break;
-                }
-                return;
-            }
-        }
         char rbuf[64];
         if (rc >= 0) snprintf(rbuf, sizeof(rbuf), "OK 0x%08x\n", (unsigned)rc);
         else snprintf(rbuf, sizeof(rbuf), "ERR 0x%08x\n", (unsigned)rc);
