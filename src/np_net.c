@@ -10,6 +10,8 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/mount.h>
+extern int _fstatfs(int fd, struct statfs *buf);
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -160,7 +162,43 @@ static int g_http_ctx = -1;
 static int g_tmpl_id  = -1;
 static bool g_http2_ready = false;
 
+static int  g_data_fs_safe = -1; /* -1=unchecked, 0=sandbox/tmpfs (DO NOT WRITE), 1=real /data */
+
+static bool np_data_fs_safe(void) {
+    if (g_data_fs_safe == 1) return true;
+    /* Never write to /data when it points to the tiny PS5 sandbox tmpfs!
+     * Filling sandbox tmpfs causes CE-105733-9 for ALL apps on the PS5.
+     * Note: after helper JAILBREAK (rootvnode swap), sceKernelIsInSandbox()
+     * may still return 1 even though /data is real UFS/nullfs, so check
+     * _fstatfs("/data") directly (tmpfs vs real >256 MB SSD). */
+    int dfd = open("/data", O_RDONLY);
+    if (dfd < 0) {
+        g_data_fs_safe = 0;
+        return false;
+    }
+    struct statfs sf;
+    memset(&sf, 0, sizeof(sf));
+    int ok = (_fstatfs(dfd, &sf) == 0 && sf.f_bsize > 0);
+    close(dfd);
+    if (!ok) {
+        g_data_fs_safe = 0;
+        return false;
+    }
+    if (strcmp(sf.f_fstypename, "tmpfs") == 0) {
+        g_data_fs_safe = 0;
+        return false;
+    }
+    uint64_t total_mb = ((uint64_t)sf.f_blocks * (uint64_t)sf.f_bsize) / (1024ULL * 1024ULL);
+    if (total_mb < 256) {
+        g_data_fs_safe = 0;
+        return false;
+    }
+    g_data_fs_safe = 1;
+    return true;
+}
+
 static void ensure_dirs(void) {
+    if (!np_data_fs_safe()) return;
     mkdir("/data", 0777);
     mkdir(NP_DATA_DIR, 0777);
     mkdir(NP_DATA_DIR "/cache", 0777);
@@ -198,6 +236,22 @@ static bool np_bgft_helper_ping(void) {
     char resp[64];
     if (!tcp_send_recv(NP_BGFT_HELPER_PORT, "PING\n", 5, resp, sizeof(resp)))
         return false;
+    return strstr(resp, "PONG") != NULL;
+}
+
+static bool np_bgft_helper_ping_v3(void) {
+    char resp[64];
+    if (!tcp_send_recv(NP_BGFT_HELPER_PORT, "PING\n", 5, resp, sizeof(resp)))
+        return false;
+    if (strstr(resp, "PONG v5") != NULL) return true;
+    if (strstr(resp, "PONG v2") != NULL || strstr(resp, "PONG v3") != NULL || strstr(resp, "PONG v4") != NULL) {
+        /* Older v2/v3/v4 resident helper supports QUIT — cleanly reload v5 in RAM without PS5 reboot! */
+        char qresp[32];
+        (void)tcp_send_recv(NP_BGFT_HELPER_PORT, "QUIT\n", 5, qresp, sizeof(qresp));
+        usleep(250000);
+        return false;
+    }
+    /* Very old helper (v1.0.9 or earlier without QUIT): keep using it so we don't break anything */
     return strstr(resp, "PONG") != NULL;
 }
 
@@ -285,11 +339,15 @@ static bool np_bgft_helper_deploy_via_elfldr(void) {
 }
 
 static bool np_bgft_helper_ensure_started(void) {
-    if (np_bgft_helper_ping()) {
+    if (np_bgft_helper_ping_v3()) {
         g_helper_ready = 1;
         return true;
     }
     if (np_bgft_helper_deploy_via_elfldr()) {
+        g_helper_ready = 1;
+        return true;
+    }
+    if (np_bgft_helper_ping()) {
         g_helper_ready = 1;
         return true;
     }
@@ -329,7 +387,7 @@ static bool np_bgft_helper_install_url(const char *url, const char *title, const
     return false;
 }
 
-static bool np_bgft_helper_install_pkg(const char *pkg_path, char *err_buf, size_t err_cap) {
+static bool __attribute__((unused)) np_bgft_helper_install_pkg(const char *pkg_path, char *err_buf, size_t err_cap) {
     if (!pkg_path || !*pkg_path) return false;
     if (!np_bgft_helper_ensure_started()) return false;
     char s_path[512];
@@ -485,9 +543,10 @@ static void init_optional_bgft(void) {
 }
 
 bool np_net_init(void) {
-    ensure_dirs();
     (void)np_bgft_helper_jailbreak_self();
     probe_sandbox_env();
+    g_data_fs_safe = -1;
+    ensure_dirs();
     init_optional_appinst();
     init_optional_bgft();
 
@@ -514,7 +573,7 @@ bool np_net_init(void) {
             }
         }
     }
-    FILE *lf = fopen(NP_DATA_DIR "/net.log", "wb");
+    FILE *lf = np_data_fs_safe() ? fopen(NP_DATA_DIR "/net.log", "wb") : NULL;
     if (lf) {
         fprintf(lf,
                 "pool=%d ssl_ctx=%d http_ctx=%d tmpl=%d ready=%d\n"
@@ -1150,6 +1209,7 @@ static bool            g_bgft_watch_loaded = false;
 static pthread_mutex_t g_bgft_watch_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void bgft_watch_save_locked(void) {
+    if (!np_data_fs_safe()) return;
     FILE *f = fopen(NP_DATA_DIR "/bgft_watch.txt", "wb");
     if (!f) return;
     for (int i = 0; i < g_bgft_watch_count; i++) {
@@ -1865,7 +1925,7 @@ static bool np_dpi_install_url(const char *pkg_url, const char *display_title,
         meta.content_name       = title;
         meta.icon_url           = icon_target;
         int rc = g_fn_install_by_pkg(&meta, &pkg_info, &g_playgo_info);
-        FILE *bf = fopen(NP_DATA_DIR "/bgft.log", "ab");
+        FILE *bf = np_data_fs_safe() ? fopen(NP_DATA_DIR "/bgft.log", "ab") : NULL;
         if (bf) {
             fprintf(bf, "install_by_pkg rc=0x%08x title=%s\n",
                     (unsigned)rc, meta.content_name);
@@ -1882,8 +1942,16 @@ static bool np_dpi_install_url(const char *pkg_url, const char *display_title,
             snprintf(err_buf, err_cap, "Not enough free storage space on PS5");
             return false;
         }
+        if ((unsigned)rc == 0x80b21401u) {
+            snprintf(err_buf, err_cap, "Install Base Game first!");
+            return false;
+        }
         if ((unsigned)rc == 0x80b21605u) {
-            snprintf(err_buf, err_cap, "Already installed on PS5!");
+            if (title && strstr(title, "(Update") != NULL) {
+                snprintf(err_buf, err_cap, "Old patch active - use Manage -> Uninstall Game Only & reinstall");
+            } else {
+                snprintf(err_buf, err_cap, "Already installed on PS5!");
+            }
             return false;
         }
     }
@@ -1894,6 +1962,10 @@ static bool np_dpi_install_url(const char *pkg_url, const char *display_title,
     }
     if (err_buf && strstr(err_buf, "80b21104") != NULL) {
         snprintf(err_buf, err_cap, "Not enough free storage space on PS5");
+        return false;
+    }
+    if (err_buf && strstr(err_buf, "80b21401") != NULL) {
+        snprintf(err_buf, err_cap, "Install Base Game first!");
         return false;
     }
     if (err_buf && strstr(err_buf, "80b21605") != NULL) {
@@ -1941,11 +2013,116 @@ static bool np_dpi_install_url(const char *pkg_url, const char *display_title,
     return false;
 }
 
+static bool np_read_installed_content_version(const char *title_id, char *out_ver, size_t out_cap);
+static int  np_cmp_ver(const char *a, const char *b);
+
+static bool np_bgft_helper_watch_patch_step(const char *tid, const char *req_ver,
+                                            const char *to_ver, const char *patch_url,
+                                            const char *game_title, const char *icon_url,
+                                            const char *base_cid) {
+    if (!tid || !tid[0] || !patch_url || !patch_url[0]) return false;
+    if (!np_bgft_helper_ensure_started()) return false;
+
+    char patch_target[512];
+    if (!np_try_worker_local_proxy(patch_url, patch_target, sizeof(patch_target))) {
+        strncpy(patch_target, patch_url, sizeof(patch_target) - 1);
+        patch_target[sizeof(patch_target) - 1] = '\0';
+    }
+
+    char icon_target[512];
+    strncpy(icon_target, icon_url ? icon_url : "", sizeof(icon_target) - 1);
+    icon_target[sizeof(icon_target) - 1] = '\0';
+
+    char wkey[64];
+    bool has_wkey = np_decode_worker_key(wkey, sizeof(wkey));
+    if (has_wkey && strstr(patch_target, NP_WORKER_HOST) != NULL && strstr(patch_target, "k=") == NULL) {
+        const char *sep = strchr(patch_target, '?') ? "&k=" : "?k=";
+        if (strlen(patch_target) + strlen(sep) + strlen(wkey) + 1 < sizeof(patch_target)) {
+            strcat(patch_target, sep);
+            strcat(patch_target, wkey);
+        }
+    }
+    if (has_wkey && strstr(icon_target, NP_WORKER_HOST) != NULL && strstr(icon_target, "k=") == NULL) {
+        const char *sep = strchr(icon_target, '?') ? "&k=" : "?k=";
+        if (strlen(icon_target) + strlen(sep) + strlen(wkey) + 1 < sizeof(icon_target)) {
+            strcat(icon_target, sep);
+            strcat(icon_target, wkey);
+        }
+    }
+    np_wipe_buf(wkey, sizeof(wkey));
+
+    char ptitle[192];
+    if (to_ver && to_ver[0]) {
+        snprintf(ptitle, sizeof(ptitle), "%s (Update v%s)",
+                 (game_title && game_title[0]) ? game_title : "NextPort Game", to_ver);
+    } else {
+        snprintf(ptitle, sizeof(ptitle), "%s (Update)",
+                 (game_title && game_title[0]) ? game_title : "NextPort Game");
+    }
+
+    char req[1664], resp[96];
+    int rlen = snprintf(req, sizeof(req), "WATCH_PATCH|%s|%s|%s|%s|%s|%s|%s\n",
+                        tid, to_ver ? to_ver : "", patch_target, ptitle, icon_target,
+                        base_cid ? base_cid : "", req_ver ? req_ver : "");
+    if (rlen <= 0 || (size_t)rlen >= sizeof(req)) return false;
+    if (tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rlen, resp, sizeof(resp))) {
+        return (strncmp(resp, "OK", 2) == 0);
+    }
+    return false;
+}
+
 bool np_dpi_install_patch(const NpGame *game, char *err_buf, size_t err_cap) {
-    if (!game || !game->patch_url[0]) {
+    if (!game || (!game->patch_url[0] && game->patch_count <= 0)) {
         snprintf(err_buf, err_cap, "No update available for this game");
         return false;
     }
+
+    /* Sequential Patch Chain: pick the exact step matching the console's installed version,
+     * install it immediately, and auto-chain any remaining steps via WATCH_PATCH! */
+    if (game->patch_count > 0) {
+        char cur_ver[32] = {0};
+        if (!np_read_installed_content_version(game->id, cur_ver, sizeof(cur_ver))) {
+            strncpy(cur_ver, game->installed_ver, sizeof(cur_ver) - 1);
+        }
+        int start = -1;
+        /* 1. Prefer exact from_ver match (e.g. installed 1.03 -> step 1.03->1.04) */
+        for (int k = 0; k < game->patch_count; k++) {
+            if (game->patches[k].from_ver[0] && cur_ver[0] &&
+                np_cmp_ver(cur_ver, game->patches[k].from_ver) == 0) {
+                start = k;
+                break;
+            }
+        }
+        /* 2. Fallback: first step whose to_ver > installed version */
+        if (start < 0) {
+            for (int k = 0; k < game->patch_count; k++) {
+                if (!cur_ver[0] || np_cmp_ver(cur_ver, game->patches[k].to_ver) < 0) {
+                    start = k;
+                    break;
+                }
+            }
+        }
+        if (start < 0) {
+            snprintf(err_buf, err_cap, "Already up to date!");
+            return false;
+        }
+        const NpPatchStep *st = &game->patches[start];
+        char ptitle[192];
+        snprintf(ptitle, sizeof(ptitle), "%s (Update v%s)",
+                 game->title[0] ? game->title : "NextPort Game",
+                 st->to_ver[0] ? st->to_ver : game->patch_version);
+        if (!np_dpi_install_url(st->url, ptitle, game->icon_url, err_buf, err_cap)) {
+            return false;
+        }
+        /* Automatically queue all subsequent steps in the chain (each waits for its exact from_ver) */
+        for (int k = start + 1; k < game->patch_count; k++) {
+            const NpPatchStep *nx = &game->patches[k];
+            (void)np_bgft_helper_watch_patch_step(game->id, nx->from_ver, nx->to_ver,
+                                                  nx->url, game->title, game->icon_url, "");
+        }
+        return true;
+    }
+
     char ptitle[192];
     if (game->patch_version[0]) {
         snprintf(ptitle, sizeof(ptitle), "%s (Update v%s)",
@@ -1956,9 +2133,6 @@ bool np_dpi_install_patch(const NpGame *game, char *err_buf, size_t err_cap) {
     }
     return np_dpi_install_url(game->patch_url, ptitle, game->icon_url, err_buf, err_cap);
 }
-
-static bool np_read_installed_content_version(const char *title_id, char *out_ver, size_t out_cap);
-static int  np_cmp_ver(const char *a, const char *b);
 
 static void *np_auto_patch_watcher_thread(void *arg) {
     NpGame *g = (NpGame *)arg;
@@ -1983,55 +2157,23 @@ static void *np_auto_patch_watcher_thread(void *arg) {
 }
 
 static bool np_bgft_helper_watch_patch(const NpGame *game) {
-    if (!game || !game->id[0] || !game->patch_url[0]) return false;
-    if (!np_bgft_helper_ensure_started()) return false;
-
-    /* Use persistent mbedTLS helper proxy (1 Cloudflare request) so auto-patch works even when app is closed */
-    char patch_target[512];
-    if (!np_try_worker_local_proxy(game->patch_url, patch_target, sizeof(patch_target))) {
-        strncpy(patch_target, game->patch_url, sizeof(patch_target) - 1);
-        patch_target[sizeof(patch_target) - 1] = '\0';
-    }
-
-    char icon_target[512];
-    strncpy(icon_target, game->icon_url, sizeof(icon_target) - 1);
-    icon_target[sizeof(icon_target) - 1] = '\0';
-
-    char wkey[64];
-    bool has_wkey = np_decode_worker_key(wkey, sizeof(wkey));
-    if (has_wkey && strstr(patch_target, NP_WORKER_HOST) != NULL && strstr(patch_target, "k=") == NULL) {
-        const char *sep = strchr(patch_target, '?') ? "&k=" : "?k=";
-        if (strlen(patch_target) + strlen(sep) + strlen(wkey) + 1 < sizeof(patch_target)) {
-            strcat(patch_target, sep);
-            strcat(patch_target, wkey);
+    if (!game || !game->id[0]) return false;
+    if (game->patch_count > 0) {
+        bool any = false;
+        for (int k = 0; k < game->patch_count; k++) {
+            const NpPatchStep *st = &game->patches[k];
+            if (np_bgft_helper_watch_patch_step(game->id, st->from_ver, st->to_ver,
+                                                st->url, game->title, game->icon_url,
+                                                (k == 0) ? g_last_bgft_cid : "")) {
+                any = true;
+            }
         }
+        return any;
     }
-    if (has_wkey && strstr(icon_target, NP_WORKER_HOST) != NULL && strstr(icon_target, "k=") == NULL) {
-        const char *sep = strchr(icon_target, '?') ? "&k=" : "?k=";
-        if (strlen(icon_target) + strlen(sep) + strlen(wkey) + 1 < sizeof(icon_target)) {
-            strcat(icon_target, sep);
-            strcat(icon_target, wkey);
-        }
-    }
-    np_wipe_buf(wkey, sizeof(wkey));
-
-    char ptitle[192];
-    if (game->patch_version[0]) {
-        snprintf(ptitle, sizeof(ptitle), "%s (Update v%s)",
-                 game->title[0] ? game->title : "NextPort Game", game->patch_version);
-    } else {
-        snprintf(ptitle, sizeof(ptitle), "%s (Update)",
-                 game->title[0] ? game->title : "NextPort Game");
-    }
-
-    char req[1536], resp[96];
-    int rlen = snprintf(req, sizeof(req), "WATCH_PATCH|%s|%s|%s|%s|%s\n",
-                        game->id, game->patch_version, patch_target, ptitle, icon_target);
-    if (rlen <= 0 || (size_t)rlen >= sizeof(req)) return false;
-    if (tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rlen, resp, sizeof(resp))) {
-        return (strncmp(resp, "OK", 2) == 0);
-    }
-    return false;
+    if (!game->patch_url[0]) return false;
+    return np_bgft_helper_watch_patch_step(game->id, "", game->patch_version,
+                                           game->patch_url, game->title, game->icon_url,
+                                           g_last_bgft_cid);
 }
 
 bool np_dpi_install_pkg(const NpGame *game, char *err_buf, size_t err_cap) {
@@ -2331,24 +2473,307 @@ static void *dl_thread_main(void *arg) {
     }
 
     snprintf(dl->status_msg, sizeof(dl->status_msg), "Resolving direct CDN link...");
-    char resolved[NP_MAX_URL];
-    char cookie[192];
-    if (!np_resolve_pkg_url(a->url, resolved, sizeof(resolved), cookie, sizeof(cookie))) {
-        snprintf(dl->status_msg, sizeof(dl->status_msg), "Failed to resolve host URL (expired or offline?)");
-        dl->status = NP_DL_ERROR;
-        free(a);
-        return NULL;
+    char local_proxy[128] = {0};
+    if (strstr(a->url, NP_WORKER_HOST) != NULL &&
+        np_try_worker_local_proxy(a->url, local_proxy, sizeof(local_proxy))) {
+        /* 6x mbedTLS Ring-Buffer Turbo via np_bgft_helper (127.0.0.1:12841):
+         * Same 40-60 MB/s engine as Install + 100% sequential single-file write (ZERO USB/SSD merge!) */
+        const char *ppath = strstr(local_proxy, "/pkg/");
+        int pport = 12841;
+        const char *col = strrchr(local_proxy, ':');
+        if (col && (!ppath || col < ppath)) {
+            int pv = atoi(col + 1);
+            if (pv > 0 && pv < 65536) pport = pv;
+        }
+        if (ppath) {
+            /* Pre-flight free space check (needs only 1.0x space + 64 MB — no merge overhead!) */
+            if (dl->total > 0) {
+                char dir_chk[256];
+                strncpy(dir_chk, a->dest, sizeof(dir_chk) - 1);
+                dir_chk[sizeof(dir_chk) - 1] = '\0';
+                char *sl = strrchr(dir_chk, '/');
+                if (sl && sl != dir_chk) *sl = '\0';
+                int dfd = open(dir_chk, O_RDONLY);
+                struct statfs sf;
+                memset(&sf, 0, sizeof(sf));
+                int fstat_ok = (dfd >= 0) ? (_fstatfs(dfd, &sf) == 0 && sf.f_bsize > 0) : 0;
+                if (dfd >= 0) close(dfd);
+                if (fstat_ok) {
+                    uint64_t free_b = (uint64_t)(sf.f_bavail > 0 ? sf.f_bavail : 0) * (uint64_t)sf.f_bsize;
+                    if (free_b < dl->total + 64ULL * 1024ULL * 1024ULL) {
+                        snprintf(dl->status_msg, sizeof(dl->status_msg),
+                                 "Not enough free space (need %.2f GB, free %.2f GB)",
+                                 (double)dl->total / (1024.0 * 1024.0 * 1024.0),
+                                 (double)free_b / (1024.0 * 1024.0 * 1024.0));
+                        dl->status = NP_DL_ERROR;
+                        free(a);
+                        return NULL;
+                    }
+                }
+            }
+
+            char part_path[280];
+            snprintf(part_path, sizeof(part_path), "%s.part", a->dest);
+            int fd = open(part_path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+            if (fd < 0) {
+                snprintf(dl->status_msg, sizeof(dl->status_msg), "Cannot write to %s", part_path);
+                dl->status = NP_DL_ERROR;
+                free(a);
+                return NULL;
+            }
+
+            snprintf(dl->status_msg, sizeof(dl->status_msg), "Downloading PKG...");
+            uint8_t *wbuf = g_dl_bufs[0];
+            uint64_t cur = 0;
+            uint64_t total_sz = dl->total;
+            int retries = 0;
+            int disk_err = 0;
+            struct timespec t0, tnow;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            uint64_t prev_b = 0;
+
+            while (!dl->cancel_requested && (total_sz == 0 || cur < total_sz)) {
+                if (dl->pause_requested) {
+                    dl->speed_mbps = 0.0;
+                    while (dl->pause_requested && !dl->cancel_requested) usleep(100000);
+                    if (dl->cancel_requested) break;
+                    clock_gettime(CLOCK_MONOTONIC, &t0);
+                    prev_b = cur;
+                }
+
+                int s = socket(AF_INET, SOCK_STREAM, 0);
+                if (s < 0) { if (++retries > 4) break; usleep(250000); continue; }
+                struct timeval tv = { 30, 0 };
+                setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+                setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+                int rcvbuf = 1024 * 1024;
+                setsockopt(s, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+
+                struct sockaddr_in sin;
+                memset(&sin, 0, sizeof(sin));
+                sin.sin_family = AF_INET;
+                sin.sin_port = htons((uint16_t)pport);
+                sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                if (connect(s, (struct sockaddr *)&sin, sizeof(sin)) != 0) {
+                    close(s);
+                    if (++retries > 4) break;
+                    usleep(250000);
+                    continue;
+                }
+
+                char req[512];
+                int rlen = snprintf(req, sizeof(req),
+                                    "GET %s HTTP/1.1\r\n"
+                                    "Host: 127.0.0.1:%d\r\n"
+                                    "Range: bytes=%llu-\r\n"
+                                    "Connection: close\r\n\r\n",
+                                    ppath, pport, (unsigned long long)cur);
+                if (send(s, req, (size_t)rlen, 0) != rlen) {
+                    close(s);
+                    if (++retries > 4) break;
+                    usleep(250000);
+                    continue;
+                }
+
+                char hbuf[2048];
+                size_t hgot = 0;
+                char *hend = NULL;
+                while (hgot + 1 < sizeof(hbuf)) {
+                    ssize_t rn = recv(s, hbuf + hgot, sizeof(hbuf) - 1 - hgot, 0);
+                    if (rn <= 0) break;
+                    hgot += (size_t)rn;
+                    hbuf[hgot] = '\0';
+                    hend = strstr(hbuf, "\r\n\r\n");
+                    if (hend) break;
+                }
+                if (!hend) {
+                    close(s);
+                    if (++retries > 4) break;
+                    usleep(250000);
+                    continue;
+                }
+                int st = 0;
+                const char *sp = strchr(hbuf, ' ');
+                if (sp) st = atoi(sp + 1);
+                if (st != 200 && st != 206) {
+                    close(s);
+                    if (++retries > 4) break;
+                    usleep(250000);
+                    continue;
+                }
+                /* Parse exact total size from Content-Range or Content-Length */
+                if (total_sz == 0) {
+                    const char *hp = hbuf;
+                    while (hp < hend) {
+                        if ((size_t)(hend - hp) > 14 && strncasecmp(hp, "Content-Range:", 14) == 0) {
+                            const char *sl = strchr(hp, '/');
+                            if (sl && sl < hend) total_sz = strtoull(sl + 1, NULL, 10);
+                        } else if (total_sz == 0 && (size_t)(hend - hp) > 15 && strncasecmp(hp, "Content-Length:", 15) == 0) {
+                            total_sz = cur + strtoull(hp + 15, NULL, 10);
+                        }
+                        const char *nl = strchr(hp, '\n');
+                        if (!nl || nl >= hend) break;
+                        hp = nl + 1;
+                    }
+                    if (total_sz > 0) dl->total = total_sz;
+                }
+
+                size_t buffered = 0;
+                size_t body_off = (size_t)((hend + 4) - hbuf);
+                if (hgot > body_off) {
+                    size_t extra = hgot - body_off;
+                    memcpy(wbuf, hbuf + body_off, extra);
+                    buffered = extra;
+                    cur += extra;
+                    dl->downloaded = cur;
+                }
+
+                bool paused_out = false;
+                while (!dl->cancel_requested && (total_sz == 0 || cur < total_sz)) {
+                    if (dl->pause_requested) { paused_out = true; break; }
+                    size_t space = NP_DL_BUF_SZ - buffered;
+                    if (total_sz > 0 && (uint64_t)space > (total_sz - cur)) {
+                        space = (size_t)(total_sz - cur);
+                    }
+                    ssize_t rn = recv(s, wbuf + buffered, space, 0);
+                    if (rn < 0) break;
+                    if (rn == 0) break;
+                    buffered += (size_t)rn;
+                    cur += (uint64_t)rn;
+                    dl->downloaded = cur;
+
+                    if (buffered >= NP_DL_BUF_SZ || (total_sz > 0 && cur >= total_sz)) {
+                        size_t off = 0;
+                        while (off < buffered) {
+                            ssize_t wn = write(fd, wbuf + off, buffered - off);
+                            if (wn <= 0) { disk_err = 1; break; }
+                            off += (size_t)wn;
+                        }
+                        if (disk_err) break;
+                        buffered = 0;
+                    }
+
+                    clock_gettime(CLOCK_MONOTONIC, &tnow);
+                    double dt = (double)(tnow.tv_sec - t0.tv_sec) + (double)(tnow.tv_nsec - t0.tv_nsec) * 1e-9;
+                    if (dt >= 0.4) {
+                        double inst = ((double)(cur - prev_b) / (1024.0 * 1024.0)) / dt;
+                        dl->speed_mbps = (dl->speed_mbps > 0.01) ? (dl->speed_mbps * 0.50 + inst * 0.50) : inst;
+                        prev_b = cur;
+                        t0 = tnow;
+                    }
+                }
+                if (buffered > 0 && !disk_err && !dl->cancel_requested) {
+                    size_t off = 0;
+                    while (off < buffered) {
+                        ssize_t wn = write(fd, wbuf + off, buffered - off);
+                        if (wn <= 0) { disk_err = 1; break; }
+                        off += (size_t)wn;
+                    }
+                }
+                close(s);
+                if (disk_err || dl->cancel_requested) break;
+                if (paused_out) continue;
+                if (total_sz > 0 && cur >= total_sz) break;
+                if (++retries > 4) break;
+                usleep(250000);
+            }
+
+            close(fd);
+            if (disk_err || dl->cancel_requested || (total_sz > 0 && cur < total_sz)) {
+                unlink(part_path);
+                snprintf(dl->status_msg, sizeof(dl->status_msg),
+                         disk_err ? "Disk full or write error" :
+                         dl->cancel_requested ? "Download cancelled" : "Network error during download");
+                dl->status = dl->cancel_requested ? NP_DL_CANCELLED : NP_DL_ERROR;
+                free(a);
+                return NULL;
+            }
+            unlink(a->dest);
+            (void)rename(part_path, a->dest);
+            snprintf(dl->status_msg, sizeof(dl->status_msg), "Saved to %s! Open Downloads tab to install.", a->dest);
+            np_ps5_notify("NextPort Store: Downloaded %s", a->title);
+            dl->status = NP_DL_DONE;
+            free(a);
+            return NULL;
+        }
     }
 
     char cdn_url[2048];
-    resolve_redirect_once(resolved, cookie, cdn_url, sizeof(cdn_url));
-
+    cdn_url[0] = '\0';
+    char cookie[192];
+    cookie[0] = '\0';
     uint64_t total_size = dl->total;
+
+    /* Fast path for Cloudflare Worker URLs: use 1-request ?resolve=1 (zero CF bandwidth, full 2048B CDN URL!) */
+    if (strstr(a->url, NP_WORKER_HOST) != NULL) {
+        char res_url[600];
+        snprintf(res_url, sizeof(res_url), "%s%sresolve=1",
+                 a->url, strchr(a->url, '?') ? "&" : "?");
+        uint8_t *rbuf = NULL;
+        size_t rlen = 0;
+        int rstatus = 0;
+        if (np_http_get_mem(res_url, &rbuf, &rlen, &rstatus) && rbuf && rstatus == 200 && rlen > 20) {
+            (void)json_get_str((const char *)rbuf, (const char *)rbuf + rlen, "cdn_url", cdn_url, sizeof(cdn_url));
+            uint64_t rsz = json_get_u64((const char *)rbuf, (const char *)rbuf + rlen, "size");
+            if (rsz > 0) total_size = rsz;
+        }
+        free(rbuf);
+        if (!cdn_url[0]) {
+            snprintf(dl->status_msg, sizeof(dl->status_msg), "Failed to resolve direct CDN URL");
+            dl->status = NP_DL_ERROR;
+            free(a);
+            return NULL;
+        }
+    } else {
+        char resolved[NP_MAX_URL];
+        if (!np_resolve_pkg_url(a->url, resolved, sizeof(resolved), cookie, sizeof(cookie))) {
+            snprintf(dl->status_msg, sizeof(dl->status_msg), "Failed to resolve host URL (expired or offline?)");
+            dl->status = NP_DL_ERROR;
+            free(a);
+            return NULL;
+        }
+        resolve_redirect_once(resolved, cookie, cdn_url, sizeof(cdn_url));
+    }
+
     bool use_parallel = probe_range_support(cdn_url, cookie, &total_size);
     if (total_size > 0) dl->total = total_size;
 
+    /* Pre-flight free space check so we never waste bandwidth and fail at 99% */
+    if (total_size > 0) {
+        char dir_chk[256];
+        strncpy(dir_chk, a->dest, sizeof(dir_chk) - 1);
+        dir_chk[sizeof(dir_chk) - 1] = '\0';
+        char *sl = strrchr(dir_chk, '/');
+        if (sl && sl != dir_chk) *sl = '\0';
+        int dfd = open(dir_chk, O_RDONLY);
+        struct statfs sf;
+        memset(&sf, 0, sizeof(sf));
+        int fstat_ok = (dfd >= 0) ? (_fstatfs(dfd, &sf) == 0 && sf.f_bsize > 0) : 0;
+        if (dfd >= 0) close(dfd);
+        if (fstat_ok) {
+            uint64_t free_b = (uint64_t)(sf.f_bavail > 0 ? sf.f_bavail : 0) * (uint64_t)sf.f_bsize;
+            /* Parallel merge appends part1..3 onto part0 then unlinks each part, needing ~1.25x + 128MB headroom */
+            uint64_t need_b = use_parallel ? (total_size + (total_size / NP_DL_WORKERS) + 128ULL * 1024ULL * 1024ULL)
+                                           : (total_size + 64ULL * 1024ULL * 1024ULL);
+            if (free_b < need_b) {
+                if (use_parallel && free_b >= total_size + 64ULL * 1024ULL * 1024ULL) {
+                    /* Tight on space: seamlessly fall back to single-stream (needs only 1.0x space!) */
+                    use_parallel = false;
+                } else {
+                    snprintf(dl->status_msg, sizeof(dl->status_msg),
+                             "Not enough free space (need %.2f GB, free %.2f GB)",
+                             (double)total_size / (1024.0 * 1024.0 * 1024.0),
+                             (double)free_b / (1024.0 * 1024.0 * 1024.0));
+                    dl->status = NP_DL_ERROR;
+                    free(a);
+                    return NULL;
+                }
+            }
+        }
+    }
+
     if (use_parallel && total_size > 8 * 1024 * 1024) {
-        snprintf(dl->status_msg, sizeof(dl->status_msg), "Downloading PKG (4x Auto-Turbo)...");
+        snprintf(dl->status_msg, sizeof(dl->status_msg), "Downloading PKG...");
 
         PartWorkerArgs workers[NP_DL_WORKERS];
         pthread_t threads[NP_DL_WORKERS];
@@ -2522,40 +2947,54 @@ static void *dl_thread_main(void *arg) {
         close(fd);
     }
 
-    dl->status = NP_DL_INSTALLING;
-    snprintf(dl->status_msg, sizeof(dl->status_msg), "Triggering PS5 PKG installation...");
-
-    if ((g_fn_app_install_pkg && g_fn_app_install_pkg(a->dest, 0) == 0) ||
-        np_bgft_helper_install_pkg(a->dest, NULL, 0)) {
-        if (a->app->delete_pkg_after) {
-            unlink(a->dest);
-            snprintf(dl->status_msg, sizeof(dl->status_msg), "Installed %s & cleaned up PKG!", a->title);
-        } else {
-            snprintf(dl->status_msg, sizeof(dl->status_msg), "Installed %s! Check PS5 Home Screen.", a->title);
-        }
-        np_ps5_notify("NextPort Store: Installing %s", a->title);
-    } else {
-        snprintf(dl->status_msg, sizeof(dl->status_msg),
-                 "Saved to %s — install via Package Installer!", a->dest);
-        np_ps5_notify("NextPort Store: Saved %s", a->title);
-    }
+    /* Save-to-Disk complete! Keep the .pkg intact in /data/pkg or /mnt/usb0 so the user can
+     * install it anytime from the Downloads tab (never prematurely unlink while PS5 installs!). */
+    snprintf(dl->status_msg, sizeof(dl->status_msg), "Saved to %s! Open Downloads tab to install.", a->dest);
+    np_ps5_notify("NextPort Store: Downloaded %s", a->title);
     dl->status = NP_DL_DONE;
     free(a);
     return NULL;
 }
 
-bool np_install_local_pkg(const char *pkg_path, bool delete_after, char *msg_buf, size_t msg_cap) {
+bool np_install_local_pkg_ex(const char *pkg_path, const char *title, const char *icon_url,
+                             bool delete_after, char *msg_buf, size_t msg_cap) {
     if (!pkg_path || !*pkg_path) return false;
     (void)delete_after;
-    if (np_bgft_helper_install_pkg(pkg_path, msg_buf, msg_cap) ||
-        (g_fn_app_install_pkg && g_fn_app_install_pkg(pkg_path, 0) == 0)) {
-        /* Never unlink() immediately: PS5 installs local PKGs asynchronously in the background! */
+    if (np_bgft_helper_ensure_started()) {
+        char s_path[512], s_title[192], s_icon[512];
+        sanitize_pipe_field(pkg_path, s_path, sizeof(s_path));
+        sanitize_pipe_field(title ? title : "", s_title, sizeof(s_title));
+        sanitize_pipe_field(icon_url ? icon_url : "", s_icon, sizeof(s_icon));
+        char req[1400], resp[128];
+        int rlen = snprintf(req, sizeof(req), "PKG|%s|%s|%s\n", s_path, s_title, s_icon);
+        if (rlen > 0 && (size_t)rlen < sizeof(req) &&
+            tcp_send_recv(NP_BGFT_HELPER_PORT, req, (size_t)rlen, resp, sizeof(resp))) {
+            if (strncmp(resp, "OK", 2) == 0) {
+                if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Queued in PS5 Installer! Wait for Installed notification");
+                np_ps5_notify("NextPort Store: Installing %s", (title && title[0]) ? title : "local PKG");
+                return true;
+            }
+            if (strstr(resp, "80b21605") != NULL) {
+                if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Already installed on PS5!");
+                return false;
+            }
+            if (strstr(resp, "80b21104") != NULL) {
+                if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Not enough free storage space on PS5");
+                return false;
+            }
+        }
+    }
+    if (g_fn_app_install_pkg && g_fn_app_install_pkg(pkg_path, 0) == 0) {
         if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Queued in PS5 Installer! Wait for Installed notification");
-        np_ps5_notify("NextPort Store: Installing local PKG");
+        np_ps5_notify("NextPort Store: Installing %s", (title && title[0]) ? title : "local PKG");
         return true;
     }
     if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Use PS5 Package Installer for this PKG");
     return false;
+}
+
+bool np_install_local_pkg(const char *pkg_path, bool delete_after, char *msg_buf, size_t msg_cap) {
+    return np_install_local_pkg_ex(pkg_path, NULL, NULL, delete_after, msg_buf, msg_cap);
 }
 
 bool np_start_pkg_download(NpApp *app, const NpGame *game) {
@@ -2570,7 +3009,7 @@ bool np_start_pkg_download(NpApp *app, const NpGame *game) {
     strncpy(app->dl.title_id, game->id, sizeof(app->dl.title_id) - 1);
 
     const char *dest_dir = NP_PKG_DIR;
-    if (app->dl_disk == 1 && access("/mnt/usb0", W_OK) == 0) {
+    if (app->dl_disk == 2 && access("/mnt/usb0", W_OK) == 0) {
         dest_dir = "/mnt/usb0";
     }
     snprintf(app->dl.dest_path, sizeof(app->dl.dest_path), "%s/%s.pkg", dest_dir, game->id);
@@ -2742,7 +3181,11 @@ static void parse_catalog_json(NpApp *app, const char *json) {
         memset(g, 0, sizeof(*g));
         const char *mods_key = strstr(obj_start, "\"mods\"");
         if (mods_key && mods_key >= obj_end) mods_key = NULL;
-        const char *hdr_end = mods_key ? mods_key : obj_end;
+        const char *patches_key = strstr(obj_start, "\"patches\"");
+        if (patches_key && patches_key >= obj_end) patches_key = NULL;
+        const char *hdr_end = obj_end;
+        if (mods_key && mods_key < hdr_end) hdr_end = mods_key;
+        if (patches_key && patches_key < hdr_end) hdr_end = patches_key;
         json_get_str(obj_start, hdr_end, "id", g->id, sizeof(g->id));
         json_get_str(obj_start, hdr_end, "title", g->title, sizeof(g->title));
         json_get_str(obj_start, hdr_end, "version", g->version, sizeof(g->version));
@@ -2803,6 +3246,45 @@ static void parse_catalog_json(NpApp *app, const char *json) {
                 }
             }
         }
+
+        /* Parse optional per-game "patches": [ { "from": "1.00", "to": "1.03", "size": "113 MB", "url": "..." }, ... ] */
+        if (patches_key) {
+            const char *pa = strchr(patches_key, '[');
+            if (pa && pa < obj_end) {
+                const char *pp = pa + 1;
+                while (pp < obj_end && g->patch_count < NP_MAX_PATCHES) {
+                    pp = skip_ws(pp);
+                    if (pp >= obj_end || *pp == ']' || *pp == '\0') break;
+                    if (*pp == ',') { pp++; continue; }
+                    if (*pp != '{') { pp++; continue; }
+                    const char *ps = pp;
+                    int pd = 0;
+                    bool pin_s = false;
+                    while (pp < obj_end && *pp) {
+                        if (*pp == '"' && (pp == ps || pp[-1] != '\\')) pin_s = !pin_s;
+                        else if (!pin_s) {
+                            if (*pp == '{') pd++;
+                            else if (*pp == '}') { pd--; if (pd == 0) { pp++; break; } }
+                        }
+                        pp++;
+                    }
+                    const char *pe = pp;
+                    NpPatchStep *st = &g->patches[g->patch_count];
+                    memset(st, 0, sizeof(*st));
+                    json_get_str(ps, pe, "from", st->from_ver, sizeof(st->from_ver));
+                    json_get_str(ps, pe, "to", st->to_ver, sizeof(st->to_ver));
+                    json_get_str(ps, pe, "size", st->size_str, sizeof(st->size_str));
+                    json_get_str(ps, pe, "url", st->url, sizeof(st->url));
+                    if (st->to_ver[0] && st->url[0]) g->patch_count++;
+                }
+            }
+            if (g->patch_count > 0) {
+                const NpPatchStep *last = &g->patches[g->patch_count - 1];
+                if (!g->patch_version[0]) strncpy(g->patch_version, last->to_ver, sizeof(g->patch_version) - 1);
+                if (!g->patch_url[0])     strncpy(g->patch_url, last->url, sizeof(g->patch_url) - 1);
+                if (!g->patch_size[0])    strncpy(g->patch_size, last->size_str, sizeof(g->patch_size) - 1);
+            }
+        }
         g->coming_soon = (!g->pkg_url[0]);
         {
             const char *cs = strstr(obj_start, "\"coming_soon\"");
@@ -2831,7 +3313,7 @@ void np_load_config(NpApp *app) {
     app->bgm_volume = 100;
     app->language = 0;          /* 0 = English */
     app->pkg_dl_mode = 0;       /* 0 = Ask */
-    app->dl_disk = 0;           /* 0 = Internal (/data/pkg) */
+    app->dl_disk = 0;           /* 0 = Ask */
     app->delete_pkg_after = true;
 
     const char *paths[2] = { "/app0/assets/config.json", NP_CFG_PATH };
@@ -2861,7 +3343,7 @@ void np_load_config(NpApp *app) {
         }
         if (strstr(buf, "\"dl_disk\"")) {
             int d = (int)json_get_u64(buf, buf + n, "dl_disk");
-            if (d >= 0 && d <= 1) app->dl_disk = d;
+            if (d >= 0 && d <= 2) app->dl_disk = d;
         }
         if (strstr(buf, "\"delete_pkg_after\"")) {
             app->delete_pkg_after = (json_get_u64(buf, buf + n, "delete_pkg_after") != 0);
@@ -2874,6 +3356,7 @@ void np_load_config(NpApp *app) {
 }
 
 void np_save_config(const NpApp *app) {
+    if (!np_data_fs_safe()) return;
     ensure_dirs();
     FILE *f = fopen(NP_CFG_PATH, "wb");
     if (!f) return;
@@ -2908,6 +3391,7 @@ void np_load_favorites(NpApp *app) {
 }
 
 void np_save_favorites(const NpApp *app) {
+    if (!np_data_fs_safe()) return;
     ensure_dirs();
     FILE *f = fopen(NP_FAV_PATH, "wb");
     if (!f) return;
@@ -2923,6 +3407,7 @@ void np_save_favorites(const NpApp *app) {
 }
 
 static void maybe_clear_art_cache(const char *json, size_t len) {
+    if (!np_data_fs_safe()) return;
     if (!json || len < 16) return;
     uint64_t remote_ver = json_get_u64(json, json + len, "art_version");
     if (remote_ver == 0) return;
@@ -3022,8 +3507,10 @@ bool np_fetch_catalog(NpApp *app) {
             maybe_clear_art_cache((const char *)buf, len);
             parse_catalog_json(app, (const char *)buf);
             if (app->game_count > 0) {
-                FILE *f = fopen(NP_CACHE_CATALOG, "wb");
-                if (f) { fwrite(buf, 1, len, f); fclose(f); }
+                if (np_data_fs_safe()) {
+                    FILE *f = fopen(NP_CACHE_CATALOG, "wb");
+                    if (f) { fwrite(buf, 1, len, f); fclose(f); }
+                }
                 free(buf);
                 app->online_ok = true;
                 snprintf(app->net_status, sizeof(app->net_status),
@@ -3270,8 +3757,10 @@ void np_load_game_icon(NpGame *g) {
     uint8_t *buf = NULL;
     size_t len = 0;
     if (np_http_get_mem(g->icon_url, &buf, &len, NULL) && buf && len > 64) {
-        FILE *f = fopen(cache_path, "wb");
-        if (f) { fwrite(buf, 1, len, f); fclose(f); }
+        if (np_data_fs_safe()) {
+            FILE *f = fopen(cache_path, "wb");
+            if (f) { fwrite(buf, 1, len, f); fclose(f); }
+        }
         if (np_img_load_mem(buf, len, &tmp, 256, 256)) {
             publish_img(&g->icon, &tmp);
         }
@@ -3295,8 +3784,10 @@ void np_load_game_bg(NpGame *g) {
     uint8_t *buf = NULL;
     size_t len = 0;
     if (np_http_get_mem(g->bg_url, &buf, &len, NULL) && buf && len > 64) {
-        FILE *f = fopen(cache_path, "wb");
-        if (f) { fwrite(buf, 1, len, f); fclose(f); }
+        if (np_data_fs_safe()) {
+            FILE *f = fopen(cache_path, "wb");
+            if (f) { fwrite(buf, 1, len, f); fclose(f); }
+        }
         if (np_img_load_mem(buf, len, &tmp, 384, 216)) {
             publish_img(&g->bg, &tmp);
         }
@@ -3317,8 +3808,10 @@ bool np_load_hero_bg_into(const NpGame *g, uint32_t *dst_buf, int dst_w, int dst
     size_t len = 0;
     bool ok = false;
     if (np_http_get_mem(g->bg_url, &buf, &len, NULL) && buf && len > 64) {
-        FILE *f = fopen(cache_path, "wb");
-        if (f) { fwrite(buf, 1, len, f); fclose(f); }
+        if (np_data_fs_safe()) {
+            FILE *f = fopen(cache_path, "wb");
+            if (f) { fwrite(buf, 1, len, f); fclose(f); }
+        }
         ok = np_img_load_mem_into(buf, len, dst_buf, dst_w, dst_h);
         free(buf);
     }

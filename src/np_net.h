@@ -19,6 +19,8 @@ bool np_start_pkg_download(NpApp *app, const NpGame *game);
 
 /* Install a local .pkg file directly via libSceAppInstUtil (optionally deleting after install). */
 bool np_install_local_pkg(const char *pkg_path, bool delete_after, char *msg_buf, size_t msg_cap);
+bool np_install_local_pkg_ex(const char *pkg_path, const char *title, const char *icon_url,
+                             bool delete_after, char *msg_buf, size_t msg_cap);
 
 /* Check if a Title ID is installed on the PS5 (uses dynamic libSceAppInstUtil or /user/app fallback). */
 bool np_check_game_installed(const char *title_id);

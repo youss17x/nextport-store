@@ -25,6 +25,7 @@
 #include <time.h>
 #include <dirent.h>
 #include <unistd.h>
+#include <fcntl.h>
 
 #include <psa/crypto.h>
 #include <mbedtls/ctr_drbg.h>
@@ -900,6 +901,54 @@ static void *proxy_client_thread(void *arg) {
     }
     uint64_t content_len = (total_size > 0 && r_end >= r_start) ? ((r_end - r_start) + 1) : total_size;
 
+    /* Local disk PKG streaming (file:///data/pkg/... or file:///mnt/usb0/...) for native PS5 BGFT! */
+    if (strncmp(cdn_url, "file://", 7) == 0) {
+        const char *lpath = cdn_url + 7;
+        int lfd = open(lpath, O_RDONLY);
+        if (lfd < 0) {
+            const char *nf = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            (void)send_all_fd(csock, nf, strlen(nf));
+            free(cdn_url);
+            close(csock);
+            return NULL;
+        }
+        char hdr[512];
+        int hn = has_range
+            ? snprintf(hdr, sizeof(hdr),
+                       "HTTP/1.1 206 Partial Content\r\n"
+                       "Content-Type: application/octet-stream\r\n"
+                       "Accept-Ranges: bytes\r\n"
+                       "Content-Range: bytes %llu-%llu/%llu\r\n"
+                       "Content-Length: %llu\r\n"
+                       "Connection: close\r\n\r\n",
+                       (unsigned long long)r_start, (unsigned long long)r_end,
+                       (unsigned long long)total_size, (unsigned long long)content_len)
+            : snprintf(hdr, sizeof(hdr),
+                       "HTTP/1.1 200 OK\r\n"
+                       "Content-Type: application/octet-stream\r\n"
+                       "Accept-Ranges: bytes\r\n"
+                       "Content-Length: %llu\r\n"
+                       "Connection: close\r\n\r\n",
+                       (unsigned long long)content_len);
+        (void)send_all_fd(csock, hdr, (size_t)hn);
+        uint8_t *lbuf = (uint8_t *)malloc(1024 * 1024);
+        if (lbuf && lseek(lfd, (off_t)r_start, SEEK_SET) >= 0) {
+            uint64_t rem = content_len;
+            while (rem > 0) {
+                size_t want = (rem > 1024 * 1024) ? (1024 * 1024) : (size_t)rem;
+                ssize_t rn = read(lfd, lbuf, want);
+                if (rn <= 0) break;
+                if (send_all_fd(csock, lbuf, (size_t)rn) != 0) break;
+                rem -= (uint64_t)rn;
+            }
+        }
+        free(lbuf);
+        close(lfd);
+        free(cdn_url);
+        close(csock);
+        return NULL;
+    }
+
     char host[256];
     int port = 443;
     const char *path = "/";
@@ -1208,20 +1257,45 @@ typedef struct {
     char url[512];
     char title[192];
     char icon[512];
+    char base_cid[64];
+    char req_ver[32];
 } WatchPatchJob;
 
 static void *watch_patch_thread(void *arg) {
     WatchPatchJob *job = (WatchPatchJob *)arg;
-    /* Wait up to 45 minutes (675 * 4s) for Base PKG to finish installing, then auto-queue the delta patch.
-     * Runs inside this independent background daemon, so it keeps working even if NextPort Store is closed! */
+    /* Wait up to 45 minutes (675 * 4s) for Base PKG / previous patch step to finish installing,
+     * then wait 12s settle delay before auto-queuing the next delta patch (prevents CE-107527-2!). */
+    int settled = 0;
     for (int tries = 0; tries < 675; tries++) {
         sleep(4);
+        /* 1. If we know the base Content ID, wait while PS5 BGFT is still downloading/copying it */
+        if (job->base_cid[0] && g_fn_install_status) {
+            NpInstallStatus st;
+            memset(&st, 0, sizeof(st));
+            if (g_fn_install_status(job->base_cid, &st) == 0 && st.total > 0 && st.downloaded < st.total) {
+                settled = 0;
+                continue;
+            }
+        }
         char cur_ver[32] = {0};
         if (!helper_read_ver(job->tid, cur_ver, sizeof(cur_ver))) {
+            settled = 0;
             continue;
         }
         if (job->patch_ver[0] && helper_cmp_ver(cur_ver, job->patch_ver) >= 0) {
             break; /* Already updated */
+        }
+        /* Sequential Patch Chain: if req_ver is set (e.g. "1.03" for a 1.03->1.04 delta),
+         * wait until PS5's installed param.json actually reaches req_ver! */
+        if (job->req_ver[0] && helper_cmp_ver(cur_ver, job->req_ver) != 0) {
+            settled = 0;
+            continue;
+        }
+        /* 2. Give PS5 installer 12 seconds after param.json reaches expected version */
+        if (!settled) {
+            settled = 1;
+            sleep(12);
+            continue;
         }
         if (!g_fn_install_by_pkg) break;
 
@@ -1246,8 +1320,12 @@ static void *watch_patch_thread(void *arg) {
         snprintf(lbuf, sizeof(lbuf), "WATCH_PATCH tid=%s rc=0x%08x title=%.120s",
                  job->tid, (unsigned)rc, meta.content_name);
         log_line(lbuf);
-        if (rc == 0) {
-            break; /* Patch accepted by BGFT! */
+        if (rc == 0 || (unsigned)rc == 0x80b21605u) {
+            break; /* Patch accepted by BGFT (or already patched) */
+        }
+        if ((unsigned)rc == 0x80b21401u) {
+            /* Base PKG still finalizing inside PS5 installer; wait 8s before next attempt */
+            sleep(8);
         }
     }
     free(job);
@@ -1571,8 +1649,14 @@ static void handle_client(int cfd) {
     if (nl) *nl = '\0';
 
     if (strcmp(buf, "PING") == 0) {
-        send_reply(cfd, "PONG\n");
+        send_reply(cfd, "PONG v5\n");
         return;
+    }
+
+    if (strcmp(buf, "QUIT") == 0) {
+        send_reply(cfd, "BYE\n");
+        close(cfd);
+        _exit(0);
     }
 
     if (strncmp(buf, "JAILBREAK|", 10) == 0) {
@@ -1664,16 +1748,66 @@ static void handle_client(int cfd) {
     }
 
     if (strncmp(buf, "PKG|", 4) == 0) {
-        if (!g_fn_install_pkg) {
+        /* Format: PKG|<path>[|<title>|<icon_url>] */
+        char *path = buf + 4;
+        char *f1 = strchr(path, '|');
+        char *f2 = f1 ? strchr(f1 + 1, '|') : NULL;
+        if (f1) *f1 = '\0';
+        if (f2) *f2 = '\0';
+        const char *custom_title = (f1 && f1[1]) ? (f1 + 1) : NULL;
+        const char *custom_icon  = (f2 && f2[1]) ? (f2 + 1) : "";
+
+        struct stat st;
+        if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
+            send_reply(cfd, "ERR NOT_FOUND\n");
+            return;
+        }
+        int rc = -1;
+        /* Native PS5 FIH PKGs require sceAppInstUtilInstallByPackage via HTTP loopback proxy
+         * (sceAppInstUtilAppInstallPkg silently ignores PS5 FIH PKGs!). */
+        if (g_proxy_ready && g_fn_install_by_pkg) {
+            pthread_mutex_lock(&g_proxy_lock);
+            int slot = g_proxy_next % NP_PROXY_SLOTS;
+            g_proxy_next++;
+            snprintf(g_proxy_slots[slot].cdn_url, sizeof(g_proxy_slots[slot].cdn_url), "file://%s", path);
+            g_proxy_slots[slot].total_size = (uint64_t)st.st_size;
+            pthread_mutex_unlock(&g_proxy_lock);
+
+            char local_uri[128];
+            snprintf(local_uri, sizeof(local_uri), "http://127.0.0.1:%d/pkg/%d.pkg", NP_HELPER_PROXY_PORT, slot);
+            const char *base_name = strrchr(path, '/');
+            base_name = base_name ? (base_name + 1) : path;
+
+            pthread_mutex_lock(&g_bgft_lock);
+            memset(&g_playgo_info, 0, sizeof(g_playgo_info));
+            NpAppInstallPkgInfo pkg_info;
+            memset(&pkg_info, 0, sizeof(pkg_info));
+            NpBgftMetaInfo meta;
+            memset(&meta, 0, sizeof(meta));
+            meta.uri                = local_uri;
+            meta.ex_uri             = "";
+            meta.playgo_scenario_id = "";
+            meta.content_id         = "";
+            meta.content_name       = custom_title ? custom_title : base_name;
+            meta.icon_url           = custom_icon;
+            meta.slot               = 0;
+            meta.flag               = 0;
+            rc = g_fn_install_by_pkg(&meta, &pkg_info, &g_playgo_info);
+            pthread_mutex_unlock(&g_bgft_lock);
+
+            char lbuf[512];
+            snprintf(lbuf, sizeof(lbuf), "PKG_BGFT rc=0x%08x slot=%d size=%llu path=%.240s",
+                     (unsigned)rc, slot, (unsigned long long)st.st_size, path);
+            log_line(lbuf);
+        } else if (g_fn_install_pkg) {
+            rc = g_fn_install_pkg(path, 0);
+            char lbuf[512];
+            snprintf(lbuf, sizeof(lbuf), "PKG rc=0x%08x path=%.320s", (unsigned)rc, path);
+            log_line(lbuf);
+        } else {
             send_reply(cfd, "ERR NO_APPINST\n");
             return;
         }
-        const char *path = buf + 4;
-        int rc = g_fn_install_pkg(path, 0);
-
-        char lbuf[512];
-        snprintf(lbuf, sizeof(lbuf), "PKG rc=0x%08x path=%.320s", (unsigned)rc, path);
-        log_line(lbuf);
 
         char rbuf[64];
         if (rc == 0) {
@@ -1736,12 +1870,14 @@ static void handle_client(int cfd) {
             send_reply(cfd, "ERR OOM\n");
             return;
         }
-        /* Format: WATCH_PATCH|<tid>|<patch_ver>|<url>|<title>|<icon> */
+        /* Format: WATCH_PATCH|<tid>|<patch_ver>|<url>|<title>|<icon>[|<base_cid>[|<req_ver>]] */
         char *p = buf + 12;
         char *f1 = strchr(p, '|');
         char *f2 = f1 ? strchr(f1 + 1, '|') : NULL;
         char *f3 = f2 ? strchr(f2 + 1, '|') : NULL;
         char *f4 = f3 ? strchr(f3 + 1, '|') : NULL;
+        char *f5 = f4 ? strchr(f4 + 1, '|') : NULL;
+        char *f6 = f5 ? strchr(f5 + 1, '|') : NULL;
         if (!f1 || !f2 || !f3) {
             free(job);
             send_reply(cfd, "ERR BAD_ARGS\n");
@@ -1749,11 +1885,15 @@ static void handle_client(int cfd) {
         }
         *f1 = '\0'; *f2 = '\0'; *f3 = '\0';
         if (f4) *f4 = '\0';
+        if (f5) *f5 = '\0';
+        if (f6) *f6 = '\0';
         strncpy(job->tid, p, sizeof(job->tid) - 1);
         strncpy(job->patch_ver, f1 + 1, sizeof(job->patch_ver) - 1);
         strncpy(job->url, f2 + 1, sizeof(job->url) - 1);
         strncpy(job->title, f3 + 1, sizeof(job->title) - 1);
         if (f4) strncpy(job->icon, f4 + 1, sizeof(job->icon) - 1);
+        if (f5) strncpy(job->base_cid, f5 + 1, sizeof(job->base_cid) - 1);
+        if (f6) strncpy(job->req_ver, f6 + 1, sizeof(job->req_ver) - 1);
 
         pthread_t th;
         if (pthread_create(&th, NULL, watch_patch_thread, job) == 0) {

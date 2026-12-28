@@ -19,7 +19,7 @@
 #define NP_CACHE_CATALOG "/data/nextport/catalog_cache.json"
 
 /* Default online URLs (Cloudflare Worker primary + multi-CDN catalog fallback mirrors) */
-#define NP_APP_VERSION           "1.0.9"
+#define NP_APP_VERSION           "1.1.1"
 #define NP_DEFAULT_CATALOG_URL   "https://nextport-dl.a-fzc17.workers.dev/catalog.json"
 #define NP_DEFAULT_BACKUP_URL    "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/catalog.json"
 #define NP_DEFAULT_BACKUP_URL_2  "https://raw.githubusercontent.com/youss17x/nextport-store/main/server/catalog.json"
@@ -37,6 +37,14 @@ typedef struct {
 } NpImage;
 
 #define NP_MAX_MODS 8
+#define NP_MAX_PATCHES 8
+
+typedef struct {
+    char from_ver[24];  /* e.g. "1.00" or "1.03" */
+    char to_ver[24];    /* e.g. "1.03" or "1.04" */
+    char size_str[24];  /* e.g. "113 MB" */
+    char url[NP_MAX_URL];
+} NpPatchStep;
 
 typedef struct {
     char id[48];
@@ -80,6 +88,8 @@ typedef struct {
     NpImage bg;
     NpMod mods[NP_MAX_MODS];
     int mod_count;
+    NpPatchStep patches[NP_MAX_PATCHES];
+    int patch_count;
 } NpGame;
 
 typedef enum {
@@ -121,7 +131,9 @@ typedef enum {
     NP_MODAL_SEARCH,
     NP_MODAL_MANAGE,
     NP_MODAL_LOG,
-    NP_MODAL_MODS
+    NP_MODAL_MODS,
+    NP_MODAL_DEL_CONFIRM,
+    NP_MODAL_DL_DEST
 } NpModal;
 
 #define NP_MAX_BGFT_TRACK 8
@@ -186,7 +198,7 @@ typedef struct {
     int  bgm_volume;       /* 0=Off, 100=On */
     int  language;         /* 0=EN, 1=AR, 2=FR, 3=ES, 4=DE, 5=IT, 6=PT */
     int  pkg_dl_mode;      /* 0=Ask, 1=Direct PS5 Queue, 2=Save to Disk */
-    int  dl_disk;          /* 0=Internal (/data/pkg), 1=USB Drive (/mnt/usb0) */
+    int  dl_disk;          /* 0=Ask, 1=Internal (/data/pkg), 2=USB Drive (/mnt/usb0) */
     bool delete_pkg_after; /* true=Delete local .pkg after successful install */
 
     float pulse_t;

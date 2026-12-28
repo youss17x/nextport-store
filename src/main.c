@@ -7,8 +7,8 @@
 #include "np_lang.h"
 #include "np_qr_codes.h"
 
-/* Feature flag: set to 1 in a future update to re-enable "Download / Save to Disk" */
-#define NP_ENABLE_DISK_DOWNLOAD 0
+/* Feature flag: 1 = "Download / Save to Disk" enabled (v1.1.0+) */
+#define NP_ENABLE_DISK_DOWNLOAD 1
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,6 +61,8 @@ static LocalPkg g_local_pkgs[NP_MAX_LOCAL_PKGS];
 static int g_local_pkg_count = 0;
 static double g_local_pkg_total_gb = 0.0;
 static bool g_usb_connected = false;
+static int g_del_confirm_btn = 0; /* 0 = No / Cancel (safe default), 1 = Yes / Delete */
+static int g_dl_dest_btn = 0;     /* 0 = Internal SSD, 1 = External USB */
 
 /* Always-on subtle DualSense haptic pulse + DualSense controller speaker UI SFX */
 static void ui_feedback_move(void) {
@@ -95,11 +97,11 @@ static void show_toast(const char *msg, bool is_error) {
     g_app.toast_is_error = is_error;
 }
 
-static void scan_dir_pkgs(const char *dir_path, const char *drive_lbl) {
+static void scan_dir_pkgs_into(const char *dir_path, const char *drive_lbl, LocalPkg *out, int *out_count) {
     DIR *d = opendir(dir_path);
     if (!d) return;
     struct dirent *e;
-    while ((e = readdir(d)) != NULL && g_local_pkg_count < NP_MAX_LOCAL_PKGS) {
+    while ((e = readdir(d)) != NULL && *out_count < NP_MAX_LOCAL_PKGS) {
         if (e->d_name[0] == '.') continue;
         size_t len = strlen(e->d_name);
         if (len < 5 || strcasecmp(e->d_name + len - 4, ".pkg") != 0) continue;
@@ -107,7 +109,7 @@ static void scan_dir_pkgs(const char *dir_path, const char *drive_lbl) {
         snprintf(full, sizeof(full), "%s/%s", dir_path, e->d_name);
         struct stat st;
         if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) continue;
-        LocalPkg *lp = &g_local_pkgs[g_local_pkg_count++];
+        LocalPkg *lp = &out[(*out_count)++];
         strncpy(lp->name, e->d_name, sizeof(lp->name) - 1);
         lp->name[sizeof(lp->name) - 1] = '\0';
         strncpy(lp->full_path, full, sizeof(lp->full_path) - 1);
@@ -119,56 +121,95 @@ static void scan_dir_pkgs(const char *dir_path, const char *drive_lbl) {
     closedir(d);
 }
 
-static void refresh_storage_and_pkgs(void) {
-    struct stat st;
-    g_usb_connected = (stat("/mnt/usb0", &st) == 0 && S_ISDIR(st.st_mode));
+static volatile int g_storage_scan_busy = 0;
+static volatile int g_storage_scan_pending = 0;
 
-    g_local_pkg_count = 0;
-    g_local_pkg_total_gb = 0.0;
-    scan_dir_pkgs(NP_PKG_DIR, "Internal (/data/pkg)");
-    if (g_usb_connected) {
-        scan_dir_pkgs("/mnt/usb0", "USB Drive 0");
-    }
-    uint64_t total_bytes = 0;
-    for (int i = 0; i < g_local_pkg_count; i++) total_bytes += g_local_pkgs[i].size_bytes;
-    g_local_pkg_total_gb = (double)total_bytes / (1024.0 * 1024.0 * 1024.0);
+static void *storage_refresh_worker(void *arg) {
+    (void)arg;
+    for (;;) {
+        g_storage_scan_pending = 0;
 
-    /* Query live Internal (/data) & USB (/mnt/usb0) free/used disk space via libkernel _fstatfs */
-    {
-        struct statfs sf;
-        int fd = open("/data", O_RDONLY);
-        if (fd >= 0) {
-            memset(&sf, 0, sizeof(sf));
-            if (_fstatfs(fd, &sf) == 0 && sf.f_blocks > 0 && sf.f_bsize > 0) {
-                double bsz = (double)sf.f_bsize;
-                g_int_total_gb = ((double)sf.f_blocks * bsz) / (1024.0 * 1024.0 * 1024.0);
-                g_int_free_gb  = ((double)(sf.f_bavail > 0 ? sf.f_bavail : 0) * bsz) / (1024.0 * 1024.0 * 1024.0);
-                g_int_used_gb  = g_int_total_gb - g_int_free_gb;
-                if (g_int_used_gb < 0.0) g_int_used_gb = 0.0;
-            }
-            close(fd);
+        struct stat st;
+        bool usb_ok = (stat("/mnt/usb0", &st) == 0 && S_ISDIR(st.st_mode));
+
+        LocalPkg tmp_pkgs[NP_MAX_LOCAL_PKGS];
+        int tmp_count = 0;
+        memset(tmp_pkgs, 0, sizeof(tmp_pkgs));
+        scan_dir_pkgs_into(NP_PKG_DIR, "Internal (/data/pkg)", tmp_pkgs, &tmp_count);
+        if (usb_ok) {
+            scan_dir_pkgs_into("/mnt/usb0", "USB Drive 0", tmp_pkgs, &tmp_count);
         }
-        g_usb_total_gb = g_usb_free_gb = g_usb_used_gb = 0.0;
-        if (g_usb_connected) {
-            int ufd = open("/mnt/usb0", O_RDONLY);
-            if (ufd >= 0) {
+        uint64_t total_bytes = 0;
+        for (int i = 0; i < tmp_count; i++) total_bytes += tmp_pkgs[i].size_bytes;
+        double tmp_total_gb = (double)total_bytes / (1024.0 * 1024.0 * 1024.0);
+
+        double int_tot = g_int_total_gb, int_free = g_int_free_gb, int_used = g_int_used_gb;
+        double usb_tot = 0.0, usb_free = 0.0, usb_used = 0.0;
+
+        /* Query live Internal (/data) & USB (/mnt/usb0) free/used disk space via libkernel _fstatfs */
+        {
+            struct statfs sf;
+            int fd = open("/data", O_RDONLY);
+            if (fd >= 0) {
                 memset(&sf, 0, sizeof(sf));
-                if (_fstatfs(ufd, &sf) == 0 && sf.f_blocks > 0 && sf.f_bsize > 0) {
+                if (_fstatfs(fd, &sf) == 0 && sf.f_blocks > 0 && sf.f_bsize > 0) {
                     double bsz = (double)sf.f_bsize;
-                    g_usb_total_gb = ((double)sf.f_blocks * bsz) / (1024.0 * 1024.0 * 1024.0);
-                    g_usb_free_gb  = ((double)(sf.f_bavail > 0 ? sf.f_bavail : 0) * bsz) / (1024.0 * 1024.0 * 1024.0);
-                    g_usb_used_gb  = g_usb_total_gb - g_usb_free_gb;
-                    if (g_usb_used_gb < 0.0) g_usb_used_gb = 0.0;
+                    int_tot  = ((double)sf.f_blocks * bsz) / (1024.0 * 1024.0 * 1024.0);
+                    int_free = ((double)(sf.f_bavail > 0 ? sf.f_bavail : 0) * bsz) / (1024.0 * 1024.0 * 1024.0);
+                    int_used = int_tot - int_free;
+                    if (int_used < 0.0) int_used = 0.0;
                 }
-                close(ufd);
+                close(fd);
+            }
+            if (usb_ok) {
+                int ufd = open("/mnt/usb0", O_RDONLY);
+                if (ufd >= 0) {
+                    memset(&sf, 0, sizeof(sf));
+                    if (_fstatfs(ufd, &sf) == 0 && sf.f_blocks > 0 && sf.f_bsize > 0) {
+                        double bsz = (double)sf.f_bsize;
+                        usb_tot  = ((double)sf.f_blocks * bsz) / (1024.0 * 1024.0 * 1024.0);
+                        usb_free = ((double)(sf.f_bavail > 0 ? sf.f_bavail : 0) * bsz) / (1024.0 * 1024.0 * 1024.0);
+                        usb_used = usb_tot - usb_free;
+                        if (usb_used < 0.0) usb_used = 0.0;
+                    }
+                    close(ufd);
+                }
             }
         }
-    }
 
-    if (g_app.dl_sel >= g_local_pkg_count) {
-        g_app.dl_sel = g_local_pkg_count > 0 ? g_local_pkg_count - 1 : 0;
+        /* Publish results cleanly */
+        g_usb_connected = usb_ok;
+        g_int_total_gb  = int_tot;
+        g_int_free_gb   = int_free;
+        g_int_used_gb   = int_used;
+        g_usb_total_gb  = usb_tot;
+        g_usb_free_gb   = usb_free;
+        g_usb_used_gb   = usb_used;
+        g_local_pkg_total_gb = tmp_total_gb;
+        memcpy(g_local_pkgs, tmp_pkgs, (size_t)tmp_count * sizeof(LocalPkg));
+        g_local_pkg_count = tmp_count;
+        if (g_app.dl_sel >= g_local_pkg_count) {
+            g_app.dl_sel = g_local_pkg_count > 0 ? g_local_pkg_count - 1 : 0;
+        }
+        if (g_app.dl_sel < 0) g_app.dl_sel = 0;
+
+        if (!g_storage_scan_pending) break;
     }
-    if (g_app.dl_sel < 0) g_app.dl_sel = 0;
+    g_storage_scan_busy = 0;
+    return NULL;
+}
+
+static void refresh_storage_and_pkgs(void) {
+    if (__sync_lock_test_and_set(&g_storage_scan_busy, 1) != 0) {
+        g_storage_scan_pending = 1;
+        return;
+    }
+    pthread_t th;
+    if (pthread_create(&th, NULL, storage_refresh_worker, NULL) == 0) {
+        pthread_detach(th);
+    } else {
+        g_storage_scan_busy = 0;
+    }
 }
 
 static void update_page_lightbar(void) {
@@ -315,6 +356,35 @@ static void trigger_patch_install(NpGame *g) {
     trigger_install_worker(g, smart_patch_thread);
 }
 
+#if NP_ENABLE_DISK_DOWNLOAD
+static void start_disk_download_now(NpGame *g) {
+    if (!g) return;
+    if (np_start_pkg_download(&g_app, g)) {
+        ui_feedback_install();
+        show_toast(np_lang_get(g_app.language, g_ps5_sys_lang)->toast_dl_bg, false);
+        g_app.modal = NP_MODAL_NONE;
+        g_app.page = NP_PAGE_DOWNLOADS;
+        refresh_storage_and_pkgs();
+        update_page_lightbar();
+    } else {
+        ui_feedback_error();
+        show_toast(np_lang_get(g_app.language, g_ps5_sys_lang)->toast_dl_busy, true);
+    }
+}
+
+static void start_disk_download_flow(NpGame *g) {
+    if (!g) return;
+    refresh_storage_and_pkgs();
+    if (g_app.dl_disk == 0 && g_usb_connected && access("/mnt/usb0", W_OK) == 0) {
+        g_dl_dest_btn = 0;
+        g_app.modal = NP_MODAL_DL_DEST;
+        ui_feedback_select();
+    } else {
+        start_disk_download_now(g);
+    }
+}
+#endif
+
 static void handle_game_activate(NpGame *g) {
     if (!g) return;
     if (g->coming_soon) {
@@ -356,17 +426,7 @@ static void handle_game_activate(NpGame *g) {
         trigger_smart_install(g);
 #if NP_ENABLE_DISK_DOWNLOAD
     } else if (g_app.pkg_dl_mode == 2) {
-        if (np_start_pkg_download(&g_app, g)) {
-            ui_feedback_install();
-            show_toast("Downloading in background! You can keep browsing.", false);
-            g_app.modal = NP_MODAL_NONE;
-            g_app.page = NP_PAGE_DOWNLOADS;
-            refresh_storage_and_pkgs();
-            update_page_lightbar();
-        } else {
-            ui_feedback_error();
-            show_toast("A download is already running or network failed", true);
-        }
+        start_disk_download_flow(g);
 #else
     } else if (g_app.pkg_dl_mode == 2) {
         trigger_smart_install(g);
@@ -434,8 +494,8 @@ static void adjust_setting(int idx, int dir) {
         np_save_config(&g_app);
         ui_feedback_select();
     } else if (idx == 2) {
-        /* Disk for Downloads: 0=Internal, 1=USB Drive 0 */
-        g_app.dl_disk = (g_app.dl_disk + 1) % 2;
+        /* Disk for Downloads: 0=Ask, 1=Internal, 2=USB Drive 0 */
+        g_app.dl_disk = (g_app.dl_disk + dir + 3) % 3;
         np_save_config(&g_app);
         ui_feedback_select();
     } else if (idx == 3) {
@@ -662,6 +722,49 @@ static void handle_input(const NpPadState *pad) {
         }
         return;
     }
+    if (g_app.modal == NP_MODAL_DL_DEST) {
+        NpGame *g = active_game();
+        if (!g) { g_app.modal = NP_MODAL_NONE; return; }
+        if (pad->repeated & (NP_BTN_LEFT | NP_BTN_RIGHT)) {
+            g_dl_dest_btn = (g_dl_dest_btn + 1) % 2;
+            ui_feedback_move();
+        } else if (pad->pressed & NP_BTN_CIRCLE) {
+            g_app.modal = NP_MODAL_NONE;
+            ui_feedback_back();
+        } else if (pad->pressed & NP_BTN_CROSS) {
+            int saved_disk = g_app.dl_disk;
+            g_app.dl_disk = (g_dl_dest_btn == 1) ? 2 : 1;
+            start_disk_download_now(g);
+            g_app.dl_disk = saved_disk;
+        }
+        return;
+    }
+
+    if (g_app.modal == NP_MODAL_DEL_CONFIRM) {
+        if (pad->repeated & (NP_BTN_LEFT | NP_BTN_RIGHT)) {
+            g_del_confirm_btn = (g_del_confirm_btn + 1) % 2;
+            ui_feedback_move();
+        } else if (pad->pressed & NP_BTN_CIRCLE) {
+            g_app.modal = NP_MODAL_NONE;
+            ui_feedback_back();
+        } else if (pad->pressed & NP_BTN_CROSS) {
+            if (g_del_confirm_btn == 1 && g_app.dl_sel >= 0 && g_app.dl_sel < g_local_pkg_count) {
+                if (unlink(g_local_pkgs[g_app.dl_sel].full_path) == 0) {
+                    ui_feedback_back();
+                    show_toast(L->toast_deleted_pkg, false);
+                    refresh_storage_and_pkgs();
+                } else {
+                    ui_feedback_error();
+                    show_toast("Could not delete file", true);
+                }
+            } else {
+                ui_feedback_back();
+            }
+            g_app.modal = NP_MODAL_NONE;
+        }
+        return;
+    }
+
     if (g_app.modal == NP_MODAL_SEARCH) {
         if (pad->repeated & NP_BTN_LEFT)  { g_kb_col = (g_kb_col + 9) % 10; ui_feedback_move(); }
         else if (pad->repeated & NP_BTN_RIGHT) { g_kb_col = (g_kb_col + 1) % 10; ui_feedback_move(); }
@@ -849,17 +952,7 @@ static void handle_input(const NpPadState *pad) {
                 if (g_app.detail_btn == 0) {
                     trigger_smart_install(g);
                 } else {
-                    if (np_start_pkg_download(&g_app, g)) {
-                        ui_feedback_install();
-                        show_toast(L->toast_dl_bg, false);
-                        g_app.modal = NP_MODAL_NONE;
-                        g_app.page = NP_PAGE_DOWNLOADS;
-                        refresh_storage_and_pkgs();
-                        update_page_lightbar();
-                    } else {
-                        ui_feedback_error();
-                        show_toast(L->toast_dl_busy, true);
-                    }
+                    start_disk_download_flow(g);
                 }
 #else
                 trigger_smart_install(g);
@@ -998,7 +1091,27 @@ static void handle_input(const NpPadState *pad) {
                 if (g_app.dl_sel + 1 < g_local_pkg_count) { g_app.dl_sel++; ui_feedback_move(); }
             } else if (pad->pressed & NP_BTN_CROSS) {
                 char msg[160] = {0};
-                if (np_install_local_pkg(g_local_pkgs[g_app.dl_sel].full_path, g_app.delete_pkg_after, msg, sizeof(msg))) {
+                const LocalPkg *lp = &g_local_pkgs[g_app.dl_sel];
+                const char *gtitle = NULL;
+                const char *gicon  = NULL;
+                bool is_update_or_addon = (strncasecmp(lp->name, "UPDATE_", 7) == 0 ||
+                                           strncasecmp(lp->name, "ADDON_", 6) == 0);
+                bool already_inst = false;
+                for (int gi = 0; gi < g_app.game_count; gi++) {
+                    if (g_app.games[gi].id[0] && strstr(lp->name, g_app.games[gi].id) != NULL) {
+                        gtitle = g_app.games[gi].title;
+                        gicon  = g_app.games[gi].icon_url;
+                        if (!is_update_or_addon) {
+                            np_refresh_game_install_state(&g_app.games[gi]);
+                            if (g_app.games[gi].installed) already_inst = true;
+                        }
+                        break;
+                    }
+                }
+                if (already_inst) {
+                    ui_feedback_error();
+                    show_toast("Already installed on PS5!", true);
+                } else if (np_install_local_pkg_ex(lp->full_path, gtitle, gicon, g_app.delete_pkg_after, msg, sizeof(msg))) {
                     ui_feedback_install();
                     show_toast(msg, false);
                     refresh_storage_and_pkgs();
@@ -1007,14 +1120,9 @@ static void handle_input(const NpPadState *pad) {
                     show_toast(msg, true);
                 }
             } else if (pad->pressed & NP_BTN_TRIANGLE) {
-                if (unlink(g_local_pkgs[g_app.dl_sel].full_path) == 0) {
-                    ui_feedback_back();
-                    show_toast(L->toast_deleted_pkg, false);
-                    refresh_storage_and_pkgs();
-                } else {
-                    ui_feedback_error();
-                    show_toast("Could not delete file", true);
-                }
+                g_del_confirm_btn = 0; /* Safe default: No / Cancel */
+                g_app.modal = NP_MODAL_DEL_CONFIRM;
+                ui_feedback_select();
             }
         }
     } else if (g_app.page == NP_PAGE_SETTINGS) {
@@ -1858,7 +1966,8 @@ static void render_settings_page(void) {
 #else
               : L->val_direct_queue;
 #endif
-    s_vals[2] = (g_app.dl_disk == 0) ? L->dl_internal : L->dl_usb;
+    s_vals[2] = (g_app.dl_disk == 0) ? L->val_ask
+              : (g_app.dl_disk == 1) ? L->dl_internal : L->dl_usb;
     s_vals[3] = g_app.delete_pkg_after ? L->val_on : L->val_off;
     s_vals[4] = (g_app.bgm_volume > 0) ? L->val_on : L->val_off;
     s_vals[5] = "@youss17x  |  GitHub";
@@ -1950,27 +2059,28 @@ static void render_settings_page(void) {
         }
     } else if (idx == 2) {
         np_text_draw(rx + 44, ry + 82, L->set_disk_desc, 20, false, np_rgba(195, 212, 238, 240));
-        char d_lbl[2][128];
-        snprintf(d_lbl[0], sizeof(d_lbl[0]), "%s  (%.1f GB %s)", L->dl_internal, g_int_free_gb, L->dl_free);
+        char d_lbl[3][128];
+        snprintf(d_lbl[0], sizeof(d_lbl[0]), "%s  (Internal / USB)", L->val_ask);
+        snprintf(d_lbl[1], sizeof(d_lbl[1]), "%s  (%.1f GB %s)", L->dl_internal, g_int_free_gb, L->dl_free);
         if (g_usb_connected && g_usb_total_gb > 0.1) {
-            snprintf(d_lbl[1], sizeof(d_lbl[1]), "%s  (%.1f GB %s)", L->dl_usb, g_usb_free_gb, L->dl_free);
+            snprintf(d_lbl[2], sizeof(d_lbl[2]), "%s  (%.1f GB %s)", L->dl_usb, g_usb_free_gb, L->dl_free);
         } else {
-            snprintf(d_lbl[1], sizeof(d_lbl[1]), "%s  -  %s", L->dl_usb, L->dl_not_connected);
+            snprintf(d_lbl[2], sizeof(d_lbl[2]), "%s  -  %s", L->dl_usb, L->dl_not_connected);
         }
-        for (int o = 0; o < 2; o++) {
-            int oy = ry + 146 + o * 88;
+        for (int o = 0; o < 3; o++) {
+            int oy = ry + 142 + o * 86;
             bool act = (g_app.dl_disk == o);
             if (act) {
-                np_gfx_round_rect_vgrad(rx + 44, oy, 820, 70, 18,
+                np_gfx_round_rect_vgrad(rx + 44, oy, 820, 68, 18,
                                         np_rgba(255, 255, 255, 248), np_rgba(218, 234, 255, 236));
             } else {
-                draw_glass_panel(rx + 44, oy, 820, 70, 18,
+                draw_glass_panel(rx + 44, oy, 820, 68, 18,
                                  np_rgba(255, 255, 255, 24), np_rgba(16, 26, 46, 130),
                                  np_rgba(200, 225, 255, 55), false);
             }
-            np_gfx_round_rect(rx + 66, oy + 24, 22, 22, 11,
+            np_gfx_round_rect(rx + 66, oy + 23, 22, 22, 11,
                               act ? np_rgba(25, 135, 255, 255) : np_rgba(255, 255, 255, 55));
-            np_text_draw(rx + 106, oy + 23, d_lbl[o], 21, true,
+            np_text_draw(rx + 106, oy + 22, d_lbl[o], 21, true,
                          act ? np_rgba(10, 14, 24, 255) : np_rgba(235, 244, 255, 245));
         }
     } else if (idx == 3) {
@@ -2248,6 +2358,103 @@ static void render_download_modal(void) {
         np_gfx_draw_ps_btn(bx + pw + 36, my + mh - 76, "O", L->dl_btn_cancel);
     } else if (g_app.dl.status != NP_DL_INSTALLING) {
         np_gfx_draw_ps_btn(bx, my + mh - 76, "X", L->btn_close);
+    }
+}
+
+static void render_dl_dest_modal(const NpGame *g) {
+    if (!g) return;
+    np_gfx_rect(0, 0, NP_SCREEN_W, NP_SCREEN_H, np_rgba(4, 10, 26, 175));
+    const int mw = 780, mh = 290;
+    const int mx = (NP_SCREEN_W - mw) / 2;
+    const int my = (NP_SCREEN_H - mh) / 2;
+    draw_glass_panel(mx, my, mw, mh, 32,
+                     np_rgba(14, 48, 128, 245), np_rgba(8, 28, 86, 248),
+                     np_rgba(120, 195, 255, 190), true);
+
+    const char *title = "Choose Download Location";
+    int ttw = np_text_measure(title, 30, true);
+    np_text_draw(mx + (mw - ttw) / 2, my + 32, title, 30, true, np_rgba(255, 255, 255, 255));
+
+    char sub[192];
+    snprintf(sub, sizeof(sub), "%.48s  (%s)", g->title, g->size_str[0] ? g->size_str : "PKG");
+    int stw = np_text_measure(sub, 21, false);
+    np_text_draw(mx + (mw - stw) / 2, my + 82, sub, 21, false, np_rgba(195, 220, 255, 235));
+
+    const char *titles[2] = { "Internal SSD", "External USB" };
+    char infos[2][64];
+    snprintf(infos[0], sizeof(infos[0]), "%.1f GB free (/data/pkg)", g_int_free_gb);
+    snprintf(infos[1], sizeof(infos[1]), "%.1f GB free (/mnt/usb0)", g_usb_free_gb);
+
+    const int bw = 320, bh = 92, gap = 36;
+    int sx = mx + (mw - (bw * 2 + gap)) / 2;
+    int by = my + 142;
+    for (int i = 0; i < 2; i++) {
+        int bx = sx + i * (bw + gap);
+        bool sel = (i == g_dl_dest_btn);
+        if (sel) {
+            draw_crystal_active(bx, by, bw, bh, 26);
+        } else {
+            draw_glass_panel(bx, by, bw, bh, 26,
+                             np_rgba(24, 66, 152, 185), np_rgba(14, 42, 112, 195),
+                             np_rgba(120, 175, 255, 130), false);
+        }
+        int tw1 = np_text_measure(titles[i], 24, true);
+        np_text_draw(bx + (bw - tw1) / 2, by + 18, titles[i], 24, true, np_rgba(255, 255, 255, 255));
+        int tw2 = np_text_measure(infos[i], 18, false);
+        np_text_draw(bx + (bw - tw2) / 2, by + 54, infos[i], 18, false, np_rgba(210, 232, 255, 235));
+    }
+}
+
+static void render_del_confirm_modal(void) {
+    if (g_app.dl_sel < 0 || g_app.dl_sel >= g_local_pkg_count) return;
+    const LocalPkg *lp = &g_local_pkgs[g_app.dl_sel];
+
+    np_gfx_rect(0, 0, NP_SCREEN_W, NP_SCREEN_H, np_rgba(4, 10, 26, 175));
+    const int mw = 740, mh = 270;
+    const int mx = (NP_SCREEN_W - mw) / 2;
+    const int my = (NP_SCREEN_H - mh) / 2;
+    draw_glass_panel(mx, my, mw, mh, 32,
+                     np_rgba(14, 48, 128, 245), np_rgba(8, 28, 86, 248),
+                     np_rgba(120, 195, 255, 190), true);
+
+    const char *title = "Delete Downloaded PKG?";
+    int ttw = np_text_measure(title, 30, true);
+    np_text_draw(mx + (mw - ttw) / 2, my + 34, title, 30, true, np_rgba(255, 255, 255, 255));
+
+    char sub[220];
+    double sz_mb = (double)lp->size_bytes / (1024.0 * 1024.0);
+    if (sz_mb >= 1024.0) {
+        snprintf(sub, sizeof(sub), "%.48s  (%.2f GB)", lp->name, sz_mb / 1024.0);
+    } else {
+        snprintf(sub, sizeof(sub), "%.48s  (%.1f MB)", lp->name, sz_mb);
+    }
+    int stw = np_text_measure(sub, 21, false);
+    np_text_draw(mx + (mw - stw) / 2, my + 86, sub, 21, false, np_rgba(195, 220, 255, 235));
+
+    const char *btns[2] = { "No (Cancel)", "Yes (Delete)" };
+    const int bw = 250, bh = 64, gap = 36;
+    int sx = mx + (mw - (bw * 2 + gap)) / 2;
+    int by = my + 152;
+    for (int i = 0; i < 2; i++) {
+        int bx = sx + i * (bw + gap);
+        bool sel = (i == g_del_confirm_btn);
+        if (sel) {
+            if (i == 1) {
+                draw_glass_panel(bx, by, bw, bh, 32,
+                                 np_rgba(215, 45, 70, 250), np_rgba(165, 24, 48, 250),
+                                 np_rgba(255, 175, 185, 245), true);
+            } else {
+                draw_crystal_active(bx, by, bw, bh, 32);
+            }
+            int ltw = np_text_measure(btns[i], 23, true);
+            np_text_draw(bx + (bw - ltw) / 2, by + 18, btns[i], 23, true, np_rgba(255, 255, 255, 255));
+        } else {
+            draw_glass_panel(bx, by, bw, bh, 32,
+                             np_rgba(24, 66, 152, 185), np_rgba(14, 42, 112, 195),
+                             np_rgba(120, 175, 255, 130), false);
+            int ltw = np_text_measure(btns[i], 22, false);
+            np_text_draw(bx + (bw - ltw) / 2, by + 19, btns[i], 22, false, np_rgba(215, 230, 255, 230));
+        }
     }
 }
 
@@ -2950,6 +3157,8 @@ int main(void) {
 
         render_ps5_footer();
         if (g_app.force_update_required || g_app.update_popup_open) render_force_update_gate();
+        else if (g_app.modal == NP_MODAL_DL_DEST) render_dl_dest_modal(sel);
+        else if (g_app.modal == NP_MODAL_DEL_CONFIRM) render_del_confirm_modal();
         else if (g_app.modal == NP_MODAL_SEARCH) render_search_modal();
         else if (g_app.modal == NP_MODAL_MODS) render_mods_modal(sel);
         else if (g_app.modal == NP_MODAL_MANAGE) render_manage_modal(sel);

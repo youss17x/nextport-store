@@ -1,0 +1,120 @@
+name: NextPort CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-catalog:
+    name: Validate Catalog & Purge CDN
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate server/catalog.json
+        run: |
+          python3 - <<'PYEOF'
+          import json, sys
+          data = json.load(open("server/catalog.json", encoding="utf-8"))
+          assert isinstance(data, dict), "catalog root must be an object"
+          games = data.get("games")
+          assert isinstance(games, list) and len(games) > 0, "games must be a non-empty list"
+          seen = set()
+          for g in games:
+              gid = g.get("id", "")
+              assert gid and gid not in seen, f"missing or duplicate game id: {gid!r}"
+              seen.add(gid)
+              assert g.get("title"), f"{gid}: missing title"
+              assert g.get("version"), f"{gid}: missing version"
+              for key in ("pkg_url", "patch_url", "icon_url", "bg_url"):
+                  u = g.get(key)
+                  if u:
+                      assert u.startswith("https://"), f"{gid}: {key} must be https://"
+          print(f"OK: catalog.json validated ({len(games)} games)")
+          PYEOF
+
+      - name: Purge jsDelivr CDN cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          curl -fsS "https://purge.jsdelivr.net/gh/${{ github.repository }}@main/server/catalog.json"
+          echo ""
+
+  build-helper:
+    name: Build np_bgft_helper.elf (FW 1.00-14.42)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential binutils clang-18 lld-18 llvm-18 curl tar bzip2 xz-utils python3
+
+      - name: Build pinned PS5 Payload SDK (FW 1.00-14.42)
+        env:
+          SDK_REPO: https://github.com/ps5-payload-dev/sdk.git
+          SDK_COMMIT: dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0
+        run: |
+          export PATH="/usr/lib/llvm-18/bin:$PATH"
+          git clone "$SDK_REPO" "$RUNNER_TEMP/sdk-src"
+          git -C "$RUNNER_TEMP/sdk-src" checkout --detach "$SDK_COMMIT"
+          make -C "$RUNNER_TEMP/sdk-src" \
+            DESTDIR="$RUNNER_TEMP/ps5-payload-sdk" -j"$(nproc)" install
+          test -x "$RUNNER_TEMP/ps5-payload-sdk/bin/prospero-clang"
+          echo "PS5_PAYLOAD_SDK=$RUNNER_TEMP/ps5-payload-sdk" >> "$GITHUB_ENV"
+
+      - name: Build mbedTLS 3.6.7 for PS5
+        run: |
+          curl -fsSL "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2" \
+            -o "$RUNNER_TEMP/mbedtls.tar.bz2"
+          tar -xjf "$RUNNER_TEMP/mbedtls.tar.bz2" -C "$RUNNER_TEMP"
+          MBED="$RUNNER_TEMP/mbedtls-3.6.7"
+          mkdir -p "$RUNNER_TEMP/mbed-obj"
+          CFG="$(pwd)/src/np_mbedtls_config.h"
+          for f in "$MBED"/library/*.c; do
+            obj="$RUNNER_TEMP/mbed-obj/$(basename "$f" .c).o"
+            "$PS5_PAYLOAD_SDK/bin/prospero-clang" -O2 -std=c11 \
+              -DMBEDTLS_USER_CONFIG_FILE="\"$CFG\"" \
+              -I"$MBED/include" -I"$MBED/library" \
+              -c "$f" -o "$obj"
+          done
+          "$PS5_PAYLOAD_SDK/bin/prospero-ar" rcs "$RUNNER_TEMP/libmbedtls-np.a" "$RUNNER_TEMP"/mbed-obj/*.o
+          echo "MBED_INC=$MBED/include" >> "$GITHUB_ENV"
+          echo "MBED_LIB=$RUNNER_TEMP/libmbedtls-np.a" >> "$GITHUB_ENV"
+
+      - name: Build np_bgft_helper.elf
+        run: |
+          mkdir -p dist
+          CFG="$(pwd)/src/np_mbedtls_config.h"
+          "$PS5_PAYLOAD_SDK/bin/prospero-clang" \
+            -std=c11 -O2 -Wall -Wextra \
+            -DMBEDTLS_USER_CONFIG_FILE="\"$CFG\"" \
+            -Isrc -I"$MBED_INC" \
+            src/np_bgft_helper.c "$MBED_LIB" \
+            -o dist/np_bgft_helper.elf
+          test -s dist/np_bgft_helper.elf
+          readelf -h dist/np_bgft_helper.elf | grep -q 'ELF64'
+          (cd dist && sha256sum np_bgft_helper.elf > np_bgft_helper.elf.sha256)
+          ls -la dist/
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: np-bgft-helper
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
