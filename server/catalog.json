@@ -4,6 +4,23 @@
   "art_version": 6,
   "games": [
     {
+      "id": "PPSA13025",
+      "title": "The Legend of Zelda: Ocarina of Time",
+      "version": "1.0.0",
+      "category": "Adventure",
+      "size": "25.96 GB",
+      "size_bytes": 27874336768,
+      "coming_soon": true,
+      "release_ts": 1798571330,
+      "release_at": "2026-12-29 19:08:50",
+      "features": "PS5 Edition by youss17x | Full DualSense Haptics, Adaptive Triggers & Speaker | Arabic + 4K 60/120 FPS",
+      "description": "The legendary Hyrule adventure rebuilt natively for PS5 with 4K visuals, 60/120 FPS modes, full Arabic UI, DualSense adaptive triggers, controller speaker chimes, and heart-reactive lightbar.",
+      "changelog": "COMING SOON: Full PS5 Native Port | 4K 60/120 FPS & Hyrule Vivid modes | Full DualSense 7/7 hardware support | Complete Arabic & English PS5 Settings UI",
+      "pkg_url": "",
+      "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13025_icon.jpg",
+      "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13025_bg.jpg"
+    },
+    {
       "id": "PPSA27027",
       "title": "SP Football Life 27",
       "version": "Soon",
