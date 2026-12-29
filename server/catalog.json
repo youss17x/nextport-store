@@ -8,17 +8,31 @@
       "title": "The Legend of Zelda: Ocarina of Time",
       "version": "1.0.0",
       "category": "Adventure",
-      "size": "25.96 GB",
-      "size_bytes": 27874336768,
+      "size": "24.15 GB",
+      "size_bytes": 25927767460,
       "coming_soon": true,
       "release_ts": 1798571330,
       "release_at": "2026-12-29 19:08:50",
       "features": "PS5 Edition by youss17x | Full DualSense Support & Native PS5 UI | 1080p 60 FPS + Arabic",
       "description": "The Legend of Zelda: Ocarina of Time ported natively to PS5 with 1080p 60 FPS gameplay, Hyrule Emerald & Gold PS5 menu, full Arabic UI, DualSense adaptive triggers, haptics, speaker chimes, and heart-reactive lightbar.",
-      "changelog": "PS5 Native Port (1080p / Up to 60 FPS) | Full DualSense: Haptics, Adaptive Triggers, Speaker, Gyro & Heart-Reactive Lightbar | Complete Arabic & English PS5 Settings UI + Native DualSense Icons | First launch compiles shaders once to /data/oot_ps5/cache (saved permanently)",
-      "pkg_url": "",
+      "changelog": "PS5 Native Port (1080p / Up to 60 FPS) | Full DualSense: Haptics, Adaptive Triggers, Speaker, Gyro & Heart-Reactive Lightbar | Complete Arabic & English PS5 Settings UI + Native DualSense Icons | Optional Pre-Compiled Shader Cache Add-on available to skip first-boot shader build",
+      "pkg_url": "https://nextport-dl.a-fzc17.workers.dev/The%20Legend%20of%20Zelda%20Ocarina%20of%20Time%20-%20PPSA13025%20-%20v1.0.0.pkg",
       "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13025_icon.jpg",
-      "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13025_bg.jpg"
+      "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13025_bg.jpg",
+      "data_dir": "oot_ps5",
+      "mods": [
+        {
+          "id": "oot_shader_cache",
+          "name": "Pre-Compiled Shader Cache (Skip First-Boot Build)",
+          "type": "Cache",
+          "format": "npak",
+          "version": "1.0",
+          "size": "2.46 GB",
+          "description": "Full 9.1 GB pre-compiled PS5 shader cache & prompts compressed to 2.46 GB — extracts directly to /data/oot_ps5/cache to skip the 20-minute first-boot build (Requires NextPort Store v1.1.4+)",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/Zelda_OOT_ShaderCache.npak",
+          "install_dir": "/data/oot_ps5/cache"
+        }
+      ]
     },
     {
       "id": "PPSA27027",
@@ -63,12 +77,12 @@
       "features": "Neon Combat Racing | Online Multiplayer & Adaptive Triggers | 4K 60 FPS",
       "description": "Power-up fueled arcade street racing featuring full DualSense adaptive triggers, native online via Amax Emu, and crisp 4K 60 FPS.",
       "pkg_url": "https://nextport-dl.a-fzc17.workers.dev/Blur%20-%20PPSA13022%20-%20v1.0.0.pkg",
-      "patch_url": "https://nextport-dl.a-fzc17.workers.dev/UPDATE_UP9000-PPSA13022_00-BLURPS5NATIVE000-A0103-V0103.pkg",
-      "patch_version": "1.03",
-      "patch_size": "113 MB",
+      "patch_url": "https://nextport-dl.a-fzc17.workers.dev/UPDATE_UP9000-PPSA13022_00-BLURPS5NATIVE000-A0104-V0104.pkg",
+      "patch_version": "1.04",
+      "patch_size": "114 MB",
       "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13022_icon.jpg",
       "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13022_bg.jpg",
-      "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/4K @ 60 FPS tuned D3D9+DXVK) | PlayStation DualSense button prompts injected via DS2TexInject | Racing DualSense: L2 hydraulic brake + 26Hz ABS, R2 gas + 48Hz RPM hum | Capped Power-Up/Drift rumble + Neon Cyan/Magenta Light Bar | Online Multiplayer ready via Amax Emu | v1.03 Update (113 MB): Full PS5 FW 14.23 / 14.40 / 14.42 support + permanent fix for 3-second %APPDATA%\\Roaming startup crash on all PS5 consoles",
+      "changelog": "v1.0.0: Direct-boot PS5 wrapper (Auto 1080p/4K @ 60 FPS tuned D3D9+DXVK) | PlayStation DualSense button prompts injected via DS2TexInject | Racing DualSense: L2 hydraulic brake + 26Hz ABS, R2 gas + 48Hz RPM hum | Capped Power-Up/Drift rumble + Neon Cyan/Magenta Light Bar | Online Multiplayer ready via Amax Emu | v1.04 Update (114 MB): Permanent fix for %APPDATA%\\Roaming KnownFolder startup panic on PS5 FW 13.60+ (auto-patches Wine user.reg + APPDATA/USERPROFILE env) + full FW 14.23/14.40/14.42 support",
       "data_dir": "blur"
     },
     {
