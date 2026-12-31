@@ -244,7 +244,7 @@ static bool np_bgft_helper_ping_v3(void) {
     char resp[64];
     if (!tcp_send_recv(NP_BGFT_HELPER_PORT, "PING\n", 5, resp, sizeof(resp)))
         return false;
-    if (strstr(resp, "PONG v22") != NULL) return true;
+    if (strstr(resp, "PONG v25") != NULL) return true;
     if (strstr(resp, "PONG v2") != NULL || strstr(resp, "PONG v3") != NULL ||
         strstr(resp, "PONG v4") != NULL || strstr(resp, "PONG v5") != NULL ||
         strstr(resp, "PONG v6") != NULL || strstr(resp, "PONG v7") != NULL ||
@@ -254,7 +254,9 @@ static bool np_bgft_helper_ping_v3(void) {
         strstr(resp, "PONG v14") != NULL || strstr(resp, "PONG v15") != NULL ||
         strstr(resp, "PONG v16") != NULL || strstr(resp, "PONG v17") != NULL ||
         strstr(resp, "PONG v18") != NULL || strstr(resp, "PONG v19") != NULL ||
-        strstr(resp, "PONG v20") != NULL || strstr(resp, "PONG v21") != NULL) {
+        strstr(resp, "PONG v20") != NULL || strstr(resp, "PONG v21") != NULL ||
+        strstr(resp, "PONG v22") != NULL || strstr(resp, "PONG v23") != NULL ||
+        strstr(resp, "PONG v24") != NULL) {
         /* Older v2-v8 resident helper supports QUIT — cleanly reload v9 in RAM without PS5 reboot! */
         char qresp[32];
         (void)tcp_send_recv(NP_BGFT_HELPER_PORT, "QUIT\n", 5, qresp, sizeof(qresp));

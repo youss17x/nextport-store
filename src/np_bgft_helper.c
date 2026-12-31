@@ -789,6 +789,8 @@ static int fetch_range_into_buf(ParPipeline *pl, char *host, size_t hcap, int *p
     return 0;
 }
 
+static volatile int g_last_inflight = 0;
+
 static void *par_ring_worker(void *arg) {
     ParPipeline *pl = (ParPipeline *)arg;
     char *req = (char *)malloc(3072);
@@ -809,7 +811,7 @@ static void *par_ring_worker(void *arg) {
 
     for (;;) {
         pthread_mutex_lock(&pl->mu);
-        if (pl->max_inflight <= 0) pl->max_inflight = 2;
+        if (pl->max_inflight <= 0) pl->max_inflight = (g_last_inflight > 0) ? g_last_inflight : 4;
         while (!pl->abort_flag && pl->next_assign < pl->total_chunks &&
                (pl->in_flight >= pl->max_inflight ||
                 pl->next_assign >= pl->next_send + NP_RING_SLOTS ||
@@ -844,13 +846,14 @@ static void *par_ring_worker(void *arg) {
         if (ok) {
             s->len = (size_t)((cend - cstart) + 1);
             s->state = 2; /* READY */
-            if (!pl->speed_probed && (cid >= 2 || pl->total_chunks <= 2)) {
+            if (!pl->speed_probed && (cid >= 4 || pl->total_chunks <= 4)) {
                 pl->speed_probed = 1;
                 long ms = (tv1.tv_sec - tv0.tv_sec) * 1000L + (tv1.tv_usec - tv0.tv_usec) / 1000L;
-                if (ms < 900)       pl->max_inflight = NP_PAR_WORKERS; /* Fast/Fiber (>18 Mbps) -> 12 workers */
-                else if (ms < 2200) pl->max_inflight = 6;              /* Medium (7-18 Mbps) -> 6 workers */
-                else if (ms < 4000) pl->max_inflight = 3;              /* Slow (4-7 Mbps) -> 3 workers */
-                else                pl->max_inflight = 1;              /* Very slow (<4 Mbps / 3.3 Mbps) -> 1 stream, zero timeout! */
+                if (ms < 1800)      pl->max_inflight = NP_PAR_WORKERS; /* Fast/Fiber -> 12 workers x 2MB full speed! */
+                else if (ms < 3000) pl->max_inflight = 6;              /* Medium -> 6 workers */
+                else if (ms < 4800) pl->max_inflight = 3;              /* Slow -> 3 workers */
+                else                pl->max_inflight = 1;              /* Very slow (<3.5 Mbps) -> 1 stream, zero timeout! */
+                g_last_inflight = pl->max_inflight;
             }
             pthread_cond_broadcast(&pl->cv_free);
         } else {
@@ -3140,7 +3143,7 @@ static void handle_client(int cfd) {
     if (nl) *nl = '\0';
 
     if (strcmp(buf, "PING") == 0) {
-        send_reply(cfd, "PONG v22\n");
+        send_reply(cfd, "PONG v25\n");
         return;
     }
 
