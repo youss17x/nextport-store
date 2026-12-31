@@ -24,7 +24,19 @@ extern int sceUserServiceGetInitialUser(int32_t *user_id);
 
 static char g_bgm_path[256];
 static volatile bool g_muted = false;
+static volatile bool g_padspk_bgm_enabled = true;
 static volatile int g_bgm_vol_pct = 100;
+static volatile float g_haptic_bass = 0.0f;
+static volatile float g_haptic_high = 0.0f;
+
+void np_audio_set_padspk_bgm(bool enabled) {
+    g_padspk_bgm_enabled = enabled;
+}
+
+void np_audio_get_haptics(float *out_bass, float *out_high) {
+    if (out_bass) *out_bass = g_haptic_bass;
+    if (out_high) *out_high = g_haptic_high;
+}
 
 /* Pre-synthesized crystalline PS5 UI SFX buffers (48 kHz mono S16) */
 static int16_t g_sfx_move[2400];
@@ -39,6 +51,12 @@ static int16_t g_sfx_error[4200];
 static int     g_sfx_error_len = 0;
 
 static volatile int g_pending_sfx = NP_SFX_NONE;
+
+/* Lock-free mono 48 kHz ring buffer streaming faded BGM into the DualSense built-in speaker */
+#define NP_PADSPK_RING_SZ 8192
+static int16_t           g_padspk_ring[NP_PADSPK_RING_SZ];
+static volatile uint32_t g_padspk_wpos = 0;
+static volatile uint32_t g_padspk_rpos = 0;
 
 void np_audio_set_muted(bool muted) { g_muted = muted; }
 bool np_audio_is_muted(void) { return g_muted || g_bgm_vol_pct <= 0; }
@@ -144,7 +162,7 @@ static void *padspk_thread_main(void *arg) {
     int32_t h = sceAudioOutOpen(g_audio_uid, SCE_AUDIO_OUT_PORT_TYPE_PADSPK, 0, NP_SFX_GRAIN, 48000, 0);
     if (h < 0) return NULL;
 
-    int32_t vol[8] = { 28000, 28000, 28000, 28000, 28000, 28000, 28000, 28000 };
+    int32_t vol[8] = { 16000, 16000, 16000, 16000, 16000, 16000, 16000, 16000 };
     (void)sceAudioOutSetVolume(h, 0x1, vol);
 
     const int16_t *cur_buf = NULL;
@@ -167,19 +185,33 @@ static void *padspk_thread_main(void *arg) {
             }
         }
 
-        if (cur_buf && cur_pos < cur_len) {
-            int rem = cur_len - cur_pos;
-            int n = rem < NP_SFX_GRAIN ? rem : NP_SFX_GRAIN;
-            memcpy(out, cur_buf + cur_pos, (size_t)n * sizeof(int16_t));
-            if (n < NP_SFX_GRAIN) {
-                memset(out + n, 0, (size_t)(NP_SFX_GRAIN - n) * sizeof(int16_t));
+        uint32_t avail = g_padspk_wpos - g_padspk_rpos;
+        bool has_bgm = (g_padspk_bgm_enabled && !g_muted && g_bgm_vol_pct > 0 && avail >= NP_SFX_GRAIN);
+        bool has_sfx = (cur_buf && cur_pos < cur_len);
+
+        if (has_bgm || has_sfx) {
+            /* Keep ring buffer tightly synced to TV audio (never lag > 40ms) */
+            if (avail > NP_SFX_GRAIN * 4u) {
+                g_padspk_rpos = g_padspk_wpos - NP_SFX_GRAIN;
             }
-            cur_pos += n;
-            if (cur_pos >= cur_len) { cur_buf = NULL; cur_len = 0; }
+            for (int i = 0; i < NP_SFX_GRAIN; i++) {
+                int32_t mix = 0;
+                if (has_bgm) {
+                    int16_t bs = g_padspk_ring[g_padspk_rpos & (NP_PADSPK_RING_SZ - 1u)];
+                    g_padspk_rpos++;
+                    mix += (bs * 14) / 100; /* cozy, whisper-soft ambient BGM in DualSense speaker */
+                }
+                if (has_sfx && cur_pos < cur_len) {
+                    mix += cur_buf[cur_pos++];
+                }
+                if (mix > 32767) mix = 32767;
+                if (mix < -32768) mix = -32768;
+                out[i] = (int16_t)mix;
+            }
+            if (cur_buf && cur_pos >= cur_len) { cur_buf = NULL; cur_len = 0; }
             (void)sceAudioOutOutput(h, out);
         } else {
-            /* Keep DualSense speaker idle with minimal CPU usage */
-            usleep(4000);
+            usleep(3000);
         }
     }
     return NULL;
@@ -197,7 +229,7 @@ static void *audio_thread_main(void *arg) {
         return NULL;
     }
 
-    int32_t vol[8] = { 17000, 17000, 17000, 17000, 17000, 17000, 17000, 17000 };
+    int32_t vol[8] = { 28000, 28000, 28000, 28000, 28000, 28000, 28000, 28000 };
     (void)sceAudioOutSetVolume(handle, 0x3, vol);
 
     int16_t mono[NP_AUDIO_GRAIN];
@@ -205,11 +237,36 @@ static void *audio_thread_main(void *arg) {
     int16_t silence[NP_AUDIO_GRAIN * 2];
     memset(silence, 0, sizeof(silence));
 
+    /* Gentle 5.0-second fade-in at 48 kHz (240,000 samples) + dynamic-variance 95 Hz sub-bass beat detector */
+    const uint32_t fade_total = 48000u * 5u;
+    uint32_t fade_pos = 0;
+    bool was_muted = false;
+    float lp1 = 0.0f;
+    float lp2 = 0.0f;
+    float hist[32];
+    for (int k = 0; k < 32; k++) hist[k] = 0.015f;
+    int   hist_idx = 0;
+    float prev_bass = 0.0f;
+    float beat_pulse = 0.0f;
+    float shimmer_pulse = 0.0f;
+    int   beat_cooldown = 0;
+
     for (;;) {
         int pct = g_muted ? 0 : g_bgm_vol_pct;
         if (pct <= 0) {
+            was_muted = true;
+            beat_pulse = 0.0f;
+            shimmer_pulse = 0.0f;
+            beat_cooldown = 0;
+            g_haptic_bass = 0.0f;
+            g_haptic_high = 0.0f;
             (void)sceAudioOutOutput(handle, silence);
             continue;
+        }
+        if (was_muted) {
+            /* Soft 1.0s fade-in when unmuting so audio never pops */
+            was_muted = false;
+            if (fade_pos > fade_total - 48000u) fade_pos = fade_total - 48000u;
         }
         size_t n = fread(mono, sizeof(int16_t), NP_AUDIO_GRAIN, fp);
         if (n < NP_AUDIO_GRAIN) {
@@ -217,11 +274,72 @@ static void *audio_thread_main(void *arg) {
             memset(mono + n, 0, (NP_AUDIO_GRAIN - n) * sizeof(int16_t));
             fseek(fp, 0, SEEK_SET);
         }
+
+        float sum_bass = 0.0f;
+        const float vol_scale = (float)pct * 0.01f;
+
         for (int i = 0; i < NP_AUDIO_GRAIN; i++) {
-            int32_t sample = ((int32_t)mono[i] * pct) / 100;
+            float fade_gain = 1.0f;
+            if (fade_pos < fade_total) {
+                float u = (float)fade_pos / (float)fade_total;
+                fade_gain = 0.12f + 0.88f * u; /* audible gentle 5-second rise */
+                fade_pos++;
+            }
+            float s_f = (float)mono[i] * vol_scale * fade_gain;
+            int32_t sample = (int32_t)s_f;
+            if (sample > 32767) sample = 32767;
+            if (sample < -32768) sample = -32768;
             stereo[i * 2 + 0] = (int16_t)sample;
             stereo[i * 2 + 1] = (int16_t)sample;
+            g_padspk_ring[g_padspk_wpos & (NP_PADSPK_RING_SZ - 1u)] = (int16_t)sample;
+            g_padspk_wpos++;
+
+            /* 2-pole ~95 Hz low-pass isolates pure kick drum sub-bass (rejects vocals, synth pads, hi-hats) */
+            float norm = s_f * (1.0f / 32768.0f);
+            lp1 += 0.012f * (norm - lp1);
+            lp2 += 0.012f * (lp1 - lp2);
+            sum_bass += lp2 * lp2;
         }
+
+        /* Pro dynamic-variance beat detector (32-grain ~340ms sliding window mean + 1.45*stddev) */
+        float bass_e = sqrtf(sum_bass / (float)NP_AUDIO_GRAIN);
+        float mean = 0.0f;
+        for (int k = 0; k < 32; k++) mean += hist[k];
+        mean *= (1.0f / 32.0f);
+        float var = 0.0f;
+        for (int k = 0; k < 32; k++) {
+            float d = hist[k] - mean;
+            var += d * d;
+        }
+        float std = sqrtf(var * (1.0f / 32.0f));
+        hist[hist_idx] = bass_e;
+        hist_idx = (hist_idx + 1) & 31;
+
+        if (beat_cooldown > 0) beat_cooldown--;
+
+        float dyn_thresh = mean + std * 1.45f;
+        if (dyn_thresh < mean * 1.38f) dyn_thresh = mean * 1.38f;
+        if (dyn_thresh < 0.016f) dyn_thresh = 0.016f;
+
+        if (beat_cooldown == 0 && bass_e > prev_bass * 1.14f && bass_e > dyn_thresh) {
+            float hit = (bass_e - mean) * 20.0f;
+            if (hit > 1.0f) hit = 1.0f;
+            if (hit > 0.18f) {
+                beat_pulse = hit;
+                shimmer_pulse = hit * 0.45f;
+                beat_cooldown = 24; /* ~256ms refractory period: clean 1-to-1 sync with real kick drums */
+            }
+        } else {
+            beat_pulse *= 0.65f;     /* crisp ~40ms pillowy tap decay back to 0 */
+            shimmer_pulse *= 0.60f;
+            if (beat_pulse < 0.06f) beat_pulse = 0.0f;
+            if (shimmer_pulse < 0.06f) shimmer_pulse = 0.0f;
+        }
+        prev_bass = bass_e;
+
+        g_haptic_bass = beat_pulse;
+        g_haptic_high = shimmer_pulse;
+
         if (sceAudioOutOutput(handle, stereo) < 0) usleep(10000);
     }
 

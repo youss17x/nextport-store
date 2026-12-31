@@ -1,0 +1,8 @@
+{
+  "version": "1.2.0",
+  "min_version": "1.2.0",
+  "force": true,
+  "eboot_url": "https://nextport-dl.a-fzc17.workers.dev/app/eboot.bin",
+  "helper_url": "https://nextport-dl.a-fzc17.workers.dev/app/np_bgft_helper.elf",
+  "notes": "Auto-refresh expired signed CDN URLs after 60 min (Helper v22) — fixes CE-107879-2 on long/slow downloads!\nEliminated non-fatal ShadowMount+ rtld libSceAppInstUtil.sprx 13 debug toast on launch (Issue #19)\nLive MB/s speed indicator added alongside ETA on game download progress bar\nInstant download feedback toast + duplicate-download guard on repeated X presses\nAll 10 PS5 Ports upgraded server-side to All-in-One PKGs (Full FW 3.00-14.42 built-in)"
+}

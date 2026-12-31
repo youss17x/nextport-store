@@ -6,9 +6,12 @@
 #include "np_audio.h"
 #include "np_lang.h"
 #include "np_qr_codes.h"
+#include "np_badge_ps5.h"
+#include "np_tabs_bg.h"
+static uint32_t *g_tabs_bg_onion = NULL;
 
-/* Feature flag: 1 = "Download / Save to Disk" enabled (v1.1.0+) */
-#define NP_ENABLE_DISK_DOWNLOAD 1
+/* Feature flag: 0 = Direct PS5 Install only (Download button permanently removed) */
+#define NP_ENABLE_DISK_DOWNLOAD 0
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,13 +51,62 @@ typedef struct {
 } LocalPkg;
 
 static NpApp g_app;
+static NpImage g_ps5_badge;
 static float g_tile_scroll_x = 0.0f;
+static float g_exit_hold = 0.0f; /* 0..1 progress while holding Circle to exit */
+static float g_disc_anim[NP_MAX_GAMES];
+static float g_grid_anim[NP_MAX_GAMES];
 
-/* Static BSS ping-pong full-HD 1920x740 Hero Backdrop buffers (ZERO heap usage, 60 FPS memcpy!) */
+/* Returns true if game is currently downloading or installing (either PS5 BGFT queue or direct disk download).
+   Sets *out_pct in [0.0f..1.0f], or -1.0f when indeterminate (starting / installing phase). */
+static bool get_game_install_progress(const NpGame *g, float *out_pct) {
+    if (!g || !g->id[0]) return false;
+    for (int i = 0; i < g_app.bgft_track_count; i++) {
+        const NpBgftTrack *t = &g_app.bgft_tracks[i];
+        if (t->active && strcmp(g->id, t->tid) == 0) {
+            if (t->total > 0) {
+                float p = (float)((double)t->downloaded / (double)t->total);
+                if (p < 0.0f) p = 0.0f;
+                if (p > 1.0f) p = 1.0f;
+                *out_pct = (p < 0.01f) ? -1.0f : p;
+            } else {
+                *out_pct = -1.0f;
+            }
+            return true;
+        }
+    }
+    if ((g_app.dl.status == NP_DL_RUNNING || g_app.dl.status == NP_DL_INSTALLING) &&
+        g_app.dl.title_id[0] && strcmp(g->id, g_app.dl.title_id) == 0) {
+        if (g_app.dl.status == NP_DL_INSTALLING) {
+            *out_pct = -1.0f;
+        } else if (g_app.dl.total > 0) {
+            float p = (float)((double)g_app.dl.downloaded / (double)g_app.dl.total);
+            if (p < 0.0f) p = 0.0f;
+            if (p > 1.0f) p = 1.0f;
+            *out_pct = (p < 0.01f) ? -1.0f : p;
+        } else {
+            *out_pct = -1.0f;
+        }
+        return true;
+    }
+    return false;
+}
+
+/* Static BSS 3-slot full-HD 1920x740 Hero Backdrop cache (ZERO heap usage, instant reuse + silky 60 FPS cross-fade!) */
 #define NP_HERO_H 740
-static uint32_t g_hero_slots[2][NP_SCREEN_W * NP_HERO_H];
+#define NP_HERO_SLOTS 16
+static uint32_t g_hero_fallback_slots[3][NP_SCREEN_W * NP_HERO_H];
+static uint32_t *g_hero_slots[NP_HERO_SLOTS];
+static uint32_t *g_hero_onion_pool = NULL;
+static bool g_hero_pool_init = false;
+static uint32_t g_hero_slot_tick[NP_HERO_SLOTS];
+static uint32_t g_hero_lru_clock = 0;
 static volatile int g_hero_active_slot = -1;
-static char g_hero_slot_id[2][32] = { "", "" };
+static volatile int g_hero_prev_slot = -1;
+static volatile uint32_t g_hero_seq = 0;
+static float g_hero_fade = 1.0f;
+static uint32_t g_hero_seen_seq = 0;
+static char g_hero_slot_id[NP_HERO_SLOTS][32];
 static char g_hero_loaded_id[32] = "";
 
 static LocalPkg g_local_pkgs[NP_MAX_LOCAL_PKGS];
@@ -188,10 +240,6 @@ static void *storage_refresh_worker(void *arg) {
         g_local_pkg_total_gb = tmp_total_gb;
         memcpy(g_local_pkgs, tmp_pkgs, (size_t)tmp_count * sizeof(LocalPkg));
         g_local_pkg_count = tmp_count;
-        if (g_app.dl_sel >= g_local_pkg_count) {
-            g_app.dl_sel = g_local_pkg_count > 0 ? g_local_pkg_count - 1 : 0;
-        }
-        if (g_app.dl_sel < 0) g_app.dl_sel = 0;
 
         if (!g_storage_scan_pending) break;
     }
@@ -257,10 +305,36 @@ static void rebuild_filter(void) {
     }
 }
 
+static int library_game_count(void) {
+    int n = 0;
+    for (int i = 0; i < g_app.game_count; i++) {
+        if (g_app.games[i].installed) n++;
+    }
+    return n;
+}
+
+static NpGame *library_game_at(int pos) {
+    int n = 0;
+    for (int i = 0; i < g_app.game_count; i++) {
+        if (g_app.games[i].installed) {
+            if (n == pos) return &g_app.games[i];
+            n++;
+        }
+    }
+    return NULL;
+}
+
 static NpGame *active_game(void) {
     if (g_app.page == NP_PAGE_DISCOVER) {
         if (g_app.game_count <= 0) return NULL;
         return &g_app.games[g_app.disc_idx];
+    }
+    if (g_app.page == NP_PAGE_DOWNLOADS) {
+        int cnt = library_game_count();
+        if (cnt <= 0) return NULL;
+        if (g_app.dl_sel < 0) g_app.dl_sel = 0;
+        if (g_app.dl_sel >= cnt) g_app.dl_sel = cnt - 1;
+        return library_game_at(g_app.dl_sel);
     }
     if (g_app.filtered_count <= 0) return NULL;
     int idx = g_app.filtered_idx[g_app.grid_sel];
@@ -287,19 +361,76 @@ static void __attribute__((unused)) clear_image_cache(void) {
         g_app.games[i].bg_loaded = false;
     }
     g_hero_active_slot = -1;
+    g_hero_prev_slot = -1;
     g_hero_loaded_id[0] = '\0';
-    g_hero_slot_id[0][0] = '\0';
-    g_hero_slot_id[1][0] = '\0';
+    for (int s = 0; s < NP_HERO_SLOTS; s++) {
+        g_hero_slot_id[s][0] = '\0';
+        g_hero_slot_tick[s] = 0;
+    }
     show_toast("Image cache cleared", false);
 }
 
 static volatile int g_install_busy = 0;
+static char         g_install_tid[32] = {0};
+static char         g_last_queue_tid[32] = {0};
+static time_t       g_last_queue_ts = 0;
+
+static bool game_is_actively_downloading(const char *tid) {
+    if (!tid || !tid[0]) return false;
+    if (g_install_busy && strcmp(g_install_tid, tid) == 0) return true;
+    if (g_last_queue_tid[0] && strcmp(g_last_queue_tid, tid) == 0 && (time(NULL) - g_last_queue_ts) < 8)
+        return true;
+    if ((g_app.dl.status == NP_DL_RUNNING || g_app.dl.status == NP_DL_INSTALLING) &&
+        g_app.dl.title_id[0] && strcmp(g_app.dl.title_id, tid) == 0)
+        return true;
+    for (int i = 0; i < g_app.bgft_track_count; i++) {
+        if (g_app.bgft_tracks[i].active && strcmp(g_app.bgft_tracks[i].tid, tid) == 0)
+            return true;
+    }
+    return false;
+}
+
+static bool url_is_hb_zip(const char *u) {
+    if (!u || !u[0]) return false;
+    const char *q = strchr(u, '?');
+    size_t n = q ? (size_t)(q - u) : strlen(u);
+    return (n >= 4 && strncasecmp(u + n - 4, ".zip", 4) == 0);
+}
+
+static void hb_dl_begin(const NpGame *g) {
+    memset(&g_app.dl, 0, sizeof(g_app.dl));
+    strncpy(g_app.dl.title_id, g->id, sizeof(g_app.dl.title_id) - 1);
+    strncpy(g_app.dl.game_title, g->title, sizeof(g_app.dl.game_title) - 1);
+    g_app.dl.total = g->size_bytes;
+    g_app.dl.status = NP_DL_RUNNING;
+    snprintf(g_app.dl.status_msg, sizeof(g_app.dl.status_msg), "Downloading...");
+    np_set_hb_dl_sink(&g_app.dl);
+}
+
+static void hb_dl_end(const char *tid, bool ok) {
+    np_set_hb_dl_sink(NULL);
+    g_app.dl.status = NP_DL_IDLE;
+    if (ok && tid && tid[0]) {
+        for (int i = 0; i < g_app.game_count; i++) {
+            if (strcmp(g_app.games[i].id, tid) == 0) {
+                np_refresh_game_install_state(&g_app.games[i]);
+                break;
+            }
+        }
+        rebuild_filter();
+    }
+}
 
 static void *smart_install_thread(void *arg) {
     NpGame *g = (NpGame *)arg;
     char err[256] = {0};
-    if (np_dpi_install_pkg(g, err, sizeof(err))) {
+    bool is_zip = url_is_hb_zip(g->pkg_url);
+    if (is_zip) hb_dl_begin(g);
+    bool ok = np_dpi_install_pkg(g, err, sizeof(err));
+    if (is_zip) hb_dl_end(g->id, ok);
+    if (ok) {
         np_pad_set_lightbar(0, 235, 130);
+        if (is_zip) show_toast("Port installed! Ready via ShadowMount+", false);
     } else {
         ui_feedback_error();
         show_toast(err[0] ? err : "Direct PS5 Queue failed", true);
@@ -312,9 +443,13 @@ static void *smart_install_thread(void *arg) {
 static void *smart_patch_thread(void *arg) {
     NpGame *g = (NpGame *)arg;
     char err[256] = {0};
-    if (np_dpi_install_patch(g, err, sizeof(err))) {
+    bool is_zip = url_is_hb_zip(g->patch_url);
+    if (is_zip) hb_dl_begin(g);
+    bool ok = np_dpi_install_patch(g, err, sizeof(err));
+    if (is_zip) hb_dl_end(g->id, ok);
+    if (ok) {
         np_pad_set_lightbar(0, 220, 255);
-        show_toast("Update queued in PS5 Downloads/Copies!", false);
+        show_toast(is_zip ? "Port updated successfully!" : "Update queued in PS5 Downloads/Copies!", false);
     } else {
         ui_feedback_error();
         show_toast(err[0] ? err : "Update queue failed", true);
@@ -326,15 +461,32 @@ static void *smart_patch_thread(void *arg) {
 
 static void trigger_install_worker(NpGame *g, void *(*fn)(void *)) {
     if (!g) return;
-    if (g_install_busy) return;
+    bool is_ar = (strcmp(np_lang_get(g_app.language, g_ps5_sys_lang)->code, "AR") == 0);
+    if (game_is_actively_downloading(g->id)) {
+        ui_feedback_back();
+        show_toast(is_ar ? "هذه اللعبة قيد التحميل بالفعل!" : "Already downloading this game!", false);
+        return;
+    }
+    if (g_install_busy || g_app.mod_busy) {
+        ui_feedback_back();
+        show_toast(is_ar ? "جاري تجهيز تحميل آخر، انتظر لحظة..." : "Preparing another download, please wait...", false);
+        return;
+    }
     NpGame *copy = (NpGame *)malloc(sizeof(NpGame));
     if (!copy) return;
     memcpy(copy, g, sizeof(NpGame));
     copy->icon.pixels = NULL;
     copy->bg.pixels = NULL;
 
+    strncpy(g_install_tid, g->id, sizeof(g_install_tid) - 1);
+    g_install_tid[sizeof(g_install_tid) - 1] = '\0';
+    strncpy(g_last_queue_tid, g->id, sizeof(g_last_queue_tid) - 1);
+    g_last_queue_tid[sizeof(g_last_queue_tid) - 1] = '\0';
+    g_last_queue_ts = time(NULL);
+
     g_install_busy = 1;
     ui_feedback_install();
+    show_toast(is_ar ? "جاري بدء التحميل..." : "Starting download...", false);
     g_app.modal = NP_MODAL_NONE;
 
     pthread_t th;
@@ -343,6 +495,7 @@ static void trigger_install_worker(NpGame *g, void *(*fn)(void *)) {
     } else {
         free(copy);
         g_install_busy = 0;
+        g_install_tid[0] = '\0';
         ui_feedback_error();
         show_toast("Failed to start install task", true);
     }
@@ -438,12 +591,53 @@ static void start_disk_download_flow(NpGame *g) {
 }
 #endif
 
+static int64_t game_release_remaining(const NpGame *g) {
+    if (!g || g->release_ts <= 0) return 0;
+    int64_t rem = g->release_ts - (int64_t)time(NULL);
+    return rem > 0 ? rem : 0;
+}
+
+static void format_countdown_short(int64_t rem, char *out, size_t cap) {
+    int64_t d = rem / 86400;
+    int64_t h = (rem % 86400) / 3600;
+    int64_t m = (rem % 3600) / 60;
+    int64_t s = rem % 60;
+    if (d > 0) snprintf(out, cap, "%lldd %02lldh", (long long)d, (long long)h);
+    else snprintf(out, cap, "%02lld:%02lld:%02lld", (long long)h, (long long)m, (long long)s);
+}
+
 static void handle_game_activate(NpGame *g) {
     if (!g) return;
+    if (g_app.mod_busy) {
+        ui_feedback_back();
+        bool is_ar = (strcmp(np_lang_get(g_app.language, g_ps5_sys_lang)->code, "AR") == 0);
+        show_toast(is_ar ? "انتظر حتى يكتمل تثبيت الإضافة الحالية"
+                         : "Wait for the active Add-on install to finish", false);
+        return;
+    }
+    if (game_is_actively_downloading(g->id)) {
+        ui_feedback_back();
+        bool is_ar = (strcmp(np_lang_get(g_app.language, g_ps5_sys_lang)->code, "AR") == 0);
+        show_toast(is_ar ? "هذه اللعبة قيد التحميل بالفعل!"
+                         : "Already downloading this game!", false);
+        return;
+    }
     if (g->coming_soon) {
+        int64_t rem = game_release_remaining(g);
         if (g_app.modal == NP_MODAL_INFO) {
             ui_feedback_select();
-            show_toast(np_lang_v6_get(g_app.language, g_ps5_sys_lang)->toast_coming_soon, false);
+            if (rem > 0) {
+                int64_t d = rem / 86400, h = (rem % 86400) / 3600, m = (rem % 3600) / 60, s = rem % 60;
+                bool is_ar = (strcmp(np_lang_get(g_app.language, g_ps5_sys_lang)->code, "AR") == 0);
+                char msg[128];
+                if (is_ar) snprintf(msg, sizeof(msg), "يُفتح التثبيت خلال  %lldd %02lld:%02lld:%02lld",
+                                    (long long)d, (long long)h, (long long)m, (long long)s);
+                else snprintf(msg, sizeof(msg), "Unlocks in  %lldd %02lld:%02lld:%02lld",
+                              (long long)d, (long long)h, (long long)m, (long long)s);
+                show_toast(msg, false);
+            } else {
+                show_toast(np_lang_v6_get(g_app.language, g_ps5_sys_lang)->toast_coming_soon, false);
+            }
         } else {
             g_app.modal = NP_MODAL_INFO;
             ui_feedback_select();
@@ -454,7 +648,7 @@ static void handle_game_activate(NpGame *g) {
     np_refresh_game_install_state(g);
     if (g->installed) {
         if (g->update_available && g->patch_url[0]) {
-            if (g_app.pkg_dl_mode == 1) {
+            if (g_app.pkg_dl_mode != 0) {
                 trigger_patch_install(g);
             } else {
                 g_app.detail_btn = 0;
@@ -550,19 +744,16 @@ static void adjust_setting(int idx, int dir) {
         np_save_config(&g_app);
         ui_feedback_select();
     } else if (idx == 2) {
-        /* Disk for Downloads: 0=Ask, 1=Internal, 2=USB Drive 0 */
-        g_app.dl_disk = (g_app.dl_disk + dir + 3) % 3;
-        np_save_config(&g_app);
-        ui_feedback_select();
-    } else if (idx == 3) {
-        /* Delete PKGs after installing: On / Off */
-        g_app.delete_pkg_after = !g_app.delete_pkg_after;
-        np_save_config(&g_app);
-        ui_feedback_select();
-    } else if (idx == 4) {
         /* Music: On (100) / Off (0) */
         g_app.bgm_volume = (g_app.bgm_volume > 0) ? 0 : 100;
         np_audio_set_volume(g_app.bgm_volume);
+        np_save_config(&g_app);
+        ui_feedback_select();
+    } else if (idx == 3) {
+        /* DualSense Music & Haptics: On / Off (independent of TV Music) */
+        g_app.dualsense_haptics = !g_app.dualsense_haptics;
+        np_audio_set_padspk_bgm(g_app.dualsense_haptics);
+        if (!g_app.dualsense_haptics) np_pad_set_music_haptics(0.0f, 0.0f, 0);
         np_save_config(&g_app);
         ui_feedback_select();
     }
@@ -696,7 +887,7 @@ static void *send_store_log_thread(void *arg) {
     return NULL;
 }
 
-static void start_send_store_log(void) {
+static void __attribute__((unused)) start_send_store_log(void) {
     if (g_app.log_sending) return;
     g_app.log_sending = 1;
     snprintf(g_app.log_status, sizeof(g_app.log_status), "Sending download & network log...");
@@ -719,10 +910,22 @@ static void *mod_action_thread(void *arg) {
     ModTaskArg *ta = (ModTaskArg *)arg;
     char msg[160] = {0};
     bool ok = false;
+    bool mirror_dl = false;
     if (ta && ta->game && ta->mod_idx >= 0 && ta->mod_idx < ta->game->mod_count) {
         NpMod *m = &ta->game->mods[ta->mod_idx];
-        if (ta->remove) ok = np_remove_mod(ta->game, m, msg, sizeof(msg));
-        else ok = np_install_mod(ta->game, m, msg, sizeof(msg));
+        if (ta->remove) {
+            ok = np_remove_mod(ta->game, m, msg, sizeof(msg));
+        } else {
+            if (strcasecmp(m->format, "pkg") != 0) {
+                hb_dl_begin(ta->game);
+                strncpy(g_app.dl.game_title, m->name, sizeof(g_app.dl.game_title) - 1);
+                g_app.dl.game_title[sizeof(g_app.dl.game_title) - 1] = '\0';
+                g_app.dl.total = 0;
+                mirror_dl = true;
+            }
+            ok = np_install_mod(ta->game, m, msg, sizeof(msg));
+            if (mirror_dl) hb_dl_end(NULL, false);
+        }
     }
     free(ta);
     strncpy(g_app.mod_status, msg[0] ? msg : (ok ? "Done!" : "Mod operation failed"), sizeof(g_app.mod_status) - 1);
@@ -736,6 +939,23 @@ static void *mod_action_thread(void *arg) {
 
 static void start_mod_action(NpGame *g, int idx, bool remove) {
     if (!g || idx < 0 || idx >= g->mod_count || g_app.mod_busy) return;
+    if (!remove) {
+        np_refresh_game_install_state(g);
+        if (!g->installed) {
+            ui_feedback_back();
+            bool is_ar = (strcmp(cur_lang()->code, "AR") == 0);
+            show_toast(is_ar ? "ثبّت اللعبة أولاً قبل تثبيت الإضافة"
+                             : "Install the base game first before installing add-ons", true);
+            return;
+        }
+    }
+    if (!remove && (g_install_busy || g_app.dl.status == NP_DL_RUNNING)) {
+        ui_feedback_back();
+        bool is_ar = (strcmp(cur_lang()->code, "AR") == 0);
+        show_toast(is_ar ? "يوجد تحميل آخر قيد التنفيذ حالياً"
+                         : "Another download is already in progress", false);
+        return;
+    }
     ModTaskArg *ta = (ModTaskArg *)malloc(sizeof(ModTaskArg));
     if (!ta) return;
     ta->game = g;
@@ -779,6 +999,7 @@ static void handle_input(const NpPadState *pad) {
         return;
     }
     if (g_app.modal == NP_MODAL_DL_DEST) {
+#if NP_ENABLE_DISK_DOWNLOAD
         NpGame *g = active_game();
         if (!g) { g_app.modal = NP_MODAL_NONE; return; }
         if (pad->repeated & (NP_BTN_LEFT | NP_BTN_RIGHT)) {
@@ -793,6 +1014,9 @@ static void handle_input(const NpPadState *pad) {
             start_disk_download_now(g);
             g_app.dl_disk = saved_disk;
         }
+#else
+        g_app.modal = NP_MODAL_NONE;
+#endif
         return;
     }
 
@@ -853,7 +1077,7 @@ static void handle_input(const NpPadState *pad) {
             g_app.manage_sel = (g_app.manage_sel + 1) % 7;
             ui_feedback_move();
         } else if (pad->pressed & NP_BTN_CIRCLE) {
-            g_app.modal = NP_MODAL_INFO;
+            g_app.modal = NP_MODAL_NONE;
             ui_feedback_back();
         } else if ((pad->pressed & NP_BTN_CROSS) && g) {
             if (g_app.manage_sel == 0) {
@@ -903,6 +1127,8 @@ static void handle_input(const NpPadState *pad) {
                     np_refresh_game_install_state(g);
                     rebuild_filter();
                     refresh_storage_and_pkgs();
+                    int lcnt = library_game_count();
+                    if (g_app.dl_sel >= lcnt) g_app.dl_sel = (lcnt > 0) ? (lcnt - 1) : 0;
                 }
             }
             if (ok) {
@@ -918,10 +1144,10 @@ static void handle_input(const NpPadState *pad) {
     }
     if (g_app.modal == NP_MODAL_MODS) {
         NpGame *g = active_game();
-        if (!g || g->mod_count <= 0) { g_app.modal = NP_MODAL_INFO; return; }
-        if (!g_app.mod_busy && (pad->pressed & NP_BTN_CIRCLE)) {
-            g_app.mod_status[0] = '\0';
-            g_app.modal = NP_MODAL_INFO;
+        if (!g || g->mod_count <= 0) { g_app.modal = NP_MODAL_NONE; return; }
+        if (pad->pressed & NP_BTN_CIRCLE) {
+            if (!g_app.mod_busy) g_app.mod_status[0] = '\0';
+            g_app.modal = NP_MODAL_NONE;
             ui_feedback_back();
         } else if (!g_app.mod_busy && (pad->repeated & NP_BTN_UP)) {
             g_app.mod_sel = (g_app.mod_sel + g->mod_count - 1) % g->mod_count;
@@ -930,8 +1156,16 @@ static void handle_input(const NpPadState *pad) {
             g_app.mod_sel = (g_app.mod_sel + 1) % g->mod_count;
             ui_feedback_move();
         } else if (!g_app.mod_busy && (pad->pressed & NP_BTN_CROSS)) {
-            ui_feedback_select();
-            start_mod_action(g, g_app.mod_sel, false);
+            if (g->mods[g_app.mod_sel].installed) {
+                ui_feedback_back();
+                bool is_ar = (strcmp(cur_lang()->code, "AR") == 0);
+                show_toast(is_ar
+                           ? "مثبتة بالفعل — اضغط مثلث للإزالة أولاً"
+                           : "Already installed — press Triangle to remove first", false);
+            } else {
+                ui_feedback_select();
+                start_mod_action(g, g_app.mod_sel, false);
+            }
         } else if (!g_app.mod_busy && (pad->pressed & NP_BTN_TRIANGLE)) {
             if (g->mods[g_app.mod_sel].installed) {
                 ui_feedback_select();
@@ -951,34 +1185,18 @@ static void handle_input(const NpPadState *pad) {
             rebuild_filter();
             ui_feedback_select();
             show_toast(g->favorite ? cur_lang_v6()->btn_fav_add : cur_lang_v6()->btn_fav_rem, false);
-        } else if ((pad->pressed & NP_BTN_R1) && g && g->mod_count > 0) {
-            np_refresh_game_mods_state(g);
-            g_app.mod_sel = 0;
-            g_app.mod_status[0] = '\0';
-            g_app.modal = NP_MODAL_MODS;
-            ui_feedback_select();
-        } else if ((pad->pressed & NP_BTN_TRIANGLE) && g && g->installed) {
-            g_app.manage_sel = 0;
-            g_app.modal = NP_MODAL_MANAGE;
-            ui_feedback_select();
-        } else if ((pad->pressed & NP_BTN_CROSS) && g) {
-            g_app.modal = NP_MODAL_NONE;
-            handle_game_activate(g);
         }
         return;
     }
     if (g_app.modal == NP_MODAL_DIAG) {
-        if (!g_app.net_diag.running && !g_app.log_sending && (pad->pressed & NP_BTN_CIRCLE)) {
+        if (!g_app.net_diag.running && (pad->pressed & NP_BTN_CIRCLE)) {
             g_app.log_status[0] = '\0';
             g_app.modal = NP_MODAL_NONE;
             ui_feedback_back();
-        } else if (!g_app.net_diag.running && !g_app.log_sending && (pad->pressed & NP_BTN_CROSS)) {
+        } else if (!g_app.net_diag.running && (pad->pressed & NP_BTN_CROSS)) {
             g_app.log_status[0] = '\0';
             ui_feedback_select();
             start_net_diag();
-        } else if (!g_app.net_diag.running && !g_app.log_sending && (pad->pressed & NP_BTN_TRIANGLE)) {
-            ui_feedback_select();
-            start_send_store_log();
         }
         return;
     }
@@ -1091,6 +1309,15 @@ static void handle_input(const NpPadState *pad) {
                 g_app.modal = NP_MODAL_INFO;
                 ui_feedback_select();
             }
+        } else if (pad->pressed & NP_BTN_TRIANGLE) {
+            NpGame *g = active_game();
+            if (g && g->mod_count > 0) {
+                np_refresh_game_mods_state(g);
+                g_app.mod_sel = 0;
+                g_app.mod_status[0] = '\0';
+                g_app.modal = NP_MODAL_MODS;
+                ui_feedback_select();
+            }
         } else if (pad->pressed & NP_BTN_CROSS) {
             handle_game_activate(active_game());
         }
@@ -1135,73 +1362,37 @@ static void handle_input(const NpPadState *pad) {
             }
         }
     } else if (g_app.page == NP_PAGE_DOWNLOADS) {
-        if ((pad->pressed & NP_BTN_CROSS) && g_app.dl.status == NP_DL_RUNNING) {
-            g_app.dl.pause_requested = !g_app.dl.pause_requested;
-            ui_feedback_select();
-            show_toast(g_app.dl.pause_requested ? L->toast_dl_paused : L->toast_dl_resumed, false);
-            return;
-        }
-        if ((pad->pressed & NP_BTN_CIRCLE) && g_app.dl.status == NP_DL_RUNNING) {
-            g_app.dl.pause_requested = 0;
-            g_app.dl.cancel_requested = 1;
-            ui_feedback_back();
-            show_toast(L->toast_dl_cancelling, false);
-            return;
-        }
-        if ((pad->pressed & NP_BTN_CIRCLE) &&
-            (g_app.dl.status == NP_DL_DONE || g_app.dl.status == NP_DL_ERROR || g_app.dl.status == NP_DL_CANCELLED)) {
-            g_app.dl.status = NP_DL_IDLE;
-            ui_feedback_back();
-            refresh_storage_and_pkgs();
-            return;
-        }
-        if (pad->pressed & NP_BTN_SQUARE) {
-            refresh_storage_and_pkgs();
-            ui_feedback_select();
-            show_toast(L->toast_refreshed, false);
-        } else if (g_local_pkg_count > 0) {
+        int lcnt = library_game_count();
+        if (g_app.dl_sel >= lcnt) g_app.dl_sel = (lcnt > 0) ? (lcnt - 1) : 0;
+        if (lcnt > 0) {
             if (pad->repeated & NP_BTN_UP) {
                 if (g_app.dl_sel > 0) { g_app.dl_sel--; ui_feedback_move(); }
             } else if (pad->repeated & NP_BTN_DOWN) {
-                if (g_app.dl_sel + 1 < g_local_pkg_count) { g_app.dl_sel++; ui_feedback_move(); }
+                if (g_app.dl_sel + 1 < lcnt) { g_app.dl_sel++; ui_feedback_move(); }
             } else if (pad->pressed & NP_BTN_CROSS) {
-                char msg[160] = {0};
-                const LocalPkg *lp = &g_local_pkgs[g_app.dl_sel];
-                const char *gtitle = NULL;
-                const char *gicon  = NULL;
-                bool is_update_or_addon = (strncasecmp(lp->name, "UPDATE_", 7) == 0 ||
-                                           strncasecmp(lp->name, "ADDON_", 6) == 0);
-                bool already_inst = false;
-                for (int gi = 0; gi < g_app.game_count; gi++) {
-                    if (g_app.games[gi].id[0] && strstr(lp->name, g_app.games[gi].id) != NULL) {
-                        gtitle = g_app.games[gi].title;
-                        gicon  = g_app.games[gi].icon_url;
-                        if (!is_update_or_addon) {
-                            np_refresh_game_install_state(&g_app.games[gi]);
-                            if (g_app.games[gi].installed) already_inst = true;
-                        }
-                        break;
-                    }
-                }
-                if (already_inst) {
-                    ui_feedback_error();
-                    show_toast("Already installed on PS5!", true);
-                } else if (np_install_local_pkg_ex(lp->full_path, gtitle, gicon, g_app.delete_pkg_after, msg, sizeof(msg))) {
-                    ui_feedback_install();
-                    show_toast(msg, false);
-                    refresh_storage_and_pkgs();
-                } else {
-                    ui_feedback_error();
-                    show_toast(msg, true);
-                }
+                NpGame *g = library_game_at(g_app.dl_sel);
+                if (g) handle_game_activate(g);
             } else if (pad->pressed & NP_BTN_TRIANGLE) {
-                g_del_confirm_btn = 0; /* Safe default: No / Cancel */
-                g_app.modal = NP_MODAL_DEL_CONFIRM;
-                ui_feedback_select();
+                NpGame *g = library_game_at(g_app.dl_sel);
+                if (g) {
+                    g_app.manage_sel = 0;
+                    g_app.modal = NP_MODAL_MANAGE;
+                    ui_feedback_select();
+                }
+            } else if (pad->pressed & NP_BTN_SQUARE) {
+                if (library_game_at(g_app.dl_sel)) {
+                    g_app.modal = NP_MODAL_INFO;
+                    ui_feedback_select();
+                }
             }
+        } else if (pad->pressed & NP_BTN_SQUARE) {
+            for (int gi = 0; gi < g_app.game_count; gi++) np_refresh_game_install_state(&g_app.games[gi]);
+            refresh_storage_and_pkgs();
+            ui_feedback_select();
+            show_toast(L->toast_refreshed, false);
         }
     } else if (g_app.page == NP_PAGE_SETTINGS) {
-        const int total_items = 6;
+        const int total_items = 5;
         if (pad->repeated & NP_BTN_UP) {
             g_app.settings_btn = (g_app.settings_btn + total_items - 1) % total_items;
             ui_feedback_move();
@@ -1209,11 +1400,11 @@ static void handle_input(const NpPadState *pad) {
             g_app.settings_btn = (g_app.settings_btn + 1) % total_items;
             ui_feedback_move();
         } else if (pad->repeated & NP_BTN_LEFT) {
-            if (g_app.settings_btn <= 4) adjust_setting(g_app.settings_btn, -1);
+            if (g_app.settings_btn <= 3) adjust_setting(g_app.settings_btn, -1);
         } else if (pad->repeated & NP_BTN_RIGHT) {
-            if (g_app.settings_btn <= 4) adjust_setting(g_app.settings_btn, 1);
+            if (g_app.settings_btn <= 3) adjust_setting(g_app.settings_btn, 1);
         } else if (pad->pressed & NP_BTN_CROSS) {
-            if (g_app.settings_btn <= 4) {
+            if (g_app.settings_btn <= 3) {
                 adjust_setting(g_app.settings_btn, 1);
             }
         } else if (pad->pressed & NP_BTN_SQUARE) {
@@ -1269,34 +1460,55 @@ static void draw_crystal_active(int x, int y, int w, int h, int r) {
 
 static void render_ps5_base(const NpGame *hero) {
     (void)hero;
-    np_gfx_clear(np_rgba(8, 12, 22, 255));
-
-    /* Keep showing the current Full-HD hero slot for the ~20ms while the next hero decodes — zero default_bg flash! */
     int slot = g_hero_active_slot;
-    bool slot_valid = (slot >= 0 && slot <= 1);
+    int prev = g_hero_prev_slot;
+    uint32_t seq = g_hero_seq;
+    if (seq != g_hero_seen_seq) {
+        g_hero_seen_seq = seq;
+        g_hero_fade = (prev >= 0 && prev < NP_HERO_SLOTS && prev != slot) ? 0.0f : 1.0f;
+    }
+    bool slot_valid = (slot >= 0 && slot < NP_HERO_SLOTS && g_hero_slots[slot] != NULL);
+    bool prev_valid = (prev >= 0 && prev < NP_HERO_SLOTS && prev != slot && g_hero_slots[prev] != NULL);
+
+    /* Advance silky cubic-out cross-fade (~0.16s) on main thread only (100% race-free) */
+    if (g_hero_fade < 1.0f) {
+        g_hero_fade += 0.105f;
+        if (g_hero_fade >= 1.0f) g_hero_fade = 1.0f;
+    }
+    float fade = g_hero_fade;
+
     if (g_app.page == NP_PAGE_DISCOVER) {
         if (slot_valid) {
-            np_gfx_blit_hero_bg(g_hero_slots[slot], NP_HERO_H);
+            if (prev_valid && fade < 0.995f) {
+                float eased = 1.0f - (1.0f - fade) * (1.0f - fade);
+                np_gfx_blit_hero_bg_blend(g_hero_slots[prev], g_hero_slots[slot], NP_HERO_H,
+                                          (uint8_t)(eased * 255.0f + 0.5f));
+            } else {
+                /* Vignettes are pre-baked on the loader thread -> single memcpy, ZERO per-frame overdraw! */
+                np_gfx_blit_hero_bg(g_hero_slots[slot], NP_HERO_H);
+            }
         } else if (g_app.default_bg.pixels) {
             np_gfx_draw_img(&g_app.default_bg, 0, 0, NP_SCREEN_W, NP_HERO_H, 255);
+            np_gfx_vgrad(0, 0, NP_SCREEN_W, 160, np_rgba(6, 10, 20, 195), np_rgba(6, 10, 20, 0));
+            np_gfx_hgrad(0, 0, 1140, NP_HERO_H, np_rgba(8, 12, 22, 232), np_rgba(8, 12, 22, 0));
+            np_gfx_vgrad(320, 350, NP_SCREEN_W - 320, 390, np_rgba(8, 12, 22, 0), np_rgba(8, 12, 22, 255));
+            np_gfx_vgrad(0, 440, 320, 300, np_rgba(8, 12, 22, 0), np_rgba(8, 12, 22, 255));
+        } else {
+            np_gfx_rect(0, 0, NP_SCREEN_W, NP_HERO_H, np_rgba(8, 12, 22, 255));
         }
-        np_gfx_vgrad(0, 0, NP_SCREEN_W, 160, np_rgba(6, 10, 20, 195), np_rgba(6, 10, 20, 0));
-        np_gfx_hgrad(0, 0, 1140, NP_HERO_H, np_rgba(8, 12, 22, 232), np_rgba(8, 12, 22, 0));
-        np_gfx_vgrad(320, 350, NP_SCREEN_W - 320, 390, np_rgba(8, 12, 22, 0), np_rgba(8, 12, 22, 255));
-        np_gfx_vgrad(0, 440, 320, 300, np_rgba(8, 12, 22, 0), np_rgba(8, 12, 22, 255));
-        /* Deep ambient sapphire floor beneath the glass dock */
+        /* Deep ambient sapphire floor beneath the floating tiles (no full-screen clear needed!) */
         np_gfx_vgrad(0, NP_HERO_H, NP_SCREEN_W, NP_SCREEN_H - NP_HERO_H,
                      np_rgba(8, 12, 22, 255), np_rgba(12, 20, 38, 255));
     } else {
-        /* Subtle ambient hero color bleeding through frosted glass panels on all tabs */
-        if (slot_valid) {
-            np_gfx_blit_hero_bg(g_hero_slots[slot], NP_HERO_H);
-        } else if (g_app.default_bg.pixels) {
-            np_gfx_draw_img(&g_app.default_bg, 0, 0, NP_SCREEN_W, NP_HERO_H, 255);
+        /* Signature youss17x luxury sapphire wallpaper pre-decoded in WB_ONION Direct Memory (0.3ms memcpy!) */
+        if (g_tabs_bg_onion) {
+            np_gfx_blit_hero_bg(g_tabs_bg_onion, NP_SCREEN_H);
+        } else {
+            np_gfx_vgrad(0, 0, NP_SCREEN_W, 420,
+                         np_rgba(18, 34, 66, 255), np_rgba(8, 13, 25, 255));
+            np_gfx_vgrad(0, 420, NP_SCREEN_W, NP_SCREEN_H - 420,
+                         np_rgba(8, 13, 25, 255), np_rgba(12, 21, 40, 255));
         }
-        np_gfx_vgrad(0, 0, NP_SCREEN_W, NP_HERO_H, np_rgba(10, 17, 32, 205), np_rgba(8, 13, 25, 250));
-        np_gfx_vgrad(0, NP_HERO_H, NP_SCREEN_W, NP_SCREEN_H - NP_HERO_H,
-                     np_rgba(8, 13, 25, 255), np_rgba(12, 20, 38, 255));
     }
 }
 
@@ -1422,11 +1634,15 @@ static void render_featured_page(void) {
     int hx = 84;
     int by = 376;
 
-    /* PS5 badge kept cleanly as original */
-    np_gfx_round_rect(hx, by, 68, 28, 6, np_rgba(255, 255, 255, 250));
-    np_text_draw(hx + 14, by + 4, "PS5", 18, true, np_rgba(10, 13, 20, 255));
-
+    /* Official pure-white Sony PS5 badge (identical to PS5 Home Screen) */
     int next_x = hx + 80;
+    if (g_ps5_badge.pixels) {
+        np_gfx_draw_img(&g_ps5_badge, hx, by - 2, 82, 32, 255);
+        next_x = hx + 94;
+    } else {
+        np_gfx_round_rect(hx, by, 68, 28, 6, np_rgba(255, 255, 255, 255));
+        np_text_draw(hx + 14, by + 4, "PS5", 18, true, np_rgba(26, 30, 38, 255));
+    }
     if (sel->coming_soon) {
         const char *cs = cur_lang_v6()->badge_coming_soon;
         int csw = np_text_measure(cs, 15, true) + 34;
@@ -1495,6 +1711,45 @@ static void render_featured_page(void) {
         np_text_draw_clipped(hx, by + 112, 980, sub, 22, false, np_rgba(220, 232, 248, 240));
     }
 
+    /* PlayStation Store-style Live Release Countdown (like GTA 6 pre-order unlock) */
+    int64_t rel_rem = sel->coming_soon ? game_release_remaining(sel) : 0;
+    if (rel_rem > 0) {
+        int64_t d = rel_rem / 86400;
+        int64_t h = (rel_rem % 86400) / 3600;
+        int64_t m = (rel_rem % 3600) / 60;
+        int64_t s = rel_rem % 60;
+        bool is_ar = (strcmp(L->code, "AR") == 0);
+        const char *hdr = is_ar ? "يُفتح التثبيت خلال" : "UNLOCKS IN";
+        int px = hx, py = by + 148;
+        int hdr_w = np_text_measure(hdr, 14, true) + 28;
+        draw_glass_panel(px, py + 16, hdr_w, 32, 16,
+                         np_rgba(148, 72, 245, 215), np_rgba(88, 34, 178, 228),
+                         np_rgba(225, 190, 255, 190), true);
+        np_text_draw(px + 14, py + 23, hdr, 14, true, np_rgba(255, 255, 255, 255));
+
+        int bx = px + hdr_w + 16;
+        int vals[4] = { (int)d, (int)h, (int)m, (int)s };
+        const char *units_en[4] = { "DAYS", "HRS", "MIN", "SEC" };
+        const char *units_ar[4] = { "يوم", "ساعة", "دقيقة", "ثانية" };
+        for (int k = 0; k < 4; k++) {
+            draw_glass_panel(bx, py, 74, 64, 16,
+                             np_rgba(36, 48, 86, 205), np_rgba(14, 20, 42, 232),
+                             np_rgba(175, 215, 255, 160), true);
+            char nb[12];
+            snprintf(nb, sizeof(nb), "%02d", vals[k]);
+            int nw = np_text_measure(nb, 26, true);
+            np_text_draw(bx + (74 - nw) / 2, py + 8, nb, 26, true, np_rgba(255, 255, 255, 255));
+            const char *u = is_ar ? units_ar[k] : units_en[k];
+            int uw = np_text_measure(u, 11, true);
+            np_text_draw(bx + (74 - uw) / 2, py + 41, u, 11, true, np_rgba(170, 208, 255, 235));
+            bx += 74;
+            if (k < 3) {
+                np_text_draw(bx + 5, py + 14, ":", 24, true, np_rgba(200, 225, 255, 210));
+                bx += 18;
+            }
+        }
+    }
+
     /* Live PS5 BGFT download progress bar for the hovered game (supports multi-download tracking) */
     const NpBgftTrack *ht = NULL;
     for (int i = 0; i < g_app.bgft_track_count; i++) {
@@ -1516,10 +1771,52 @@ static void render_featured_page(void) {
         const NpLangExtra *E = cur_lang_ex();
         char ptxt[128];
         if (ht->remain_sec > 0) {
-            snprintf(ptxt, sizeof(ptxt), "%s  %.0f%%  |  %.2f / %.2f GB  |  %um %02us",
-                     E->lbl_downloading, pct, dl_gb, tot_gb, ht->remain_sec / 60u, ht->remain_sec % 60u);
+            double rem_mb = (ht->total > ht->downloaded)
+                ? ((double)(ht->total - ht->downloaded) / (1024.0 * 1024.0))
+                : 0.0;
+            double mbps = rem_mb / (double)ht->remain_sec;
+            if (mbps >= 0.1 && mbps < 500.0) {
+                snprintf(ptxt, sizeof(ptxt), "%s  %.0f%%  |  %.2f / %.2f GB  |  %.1f MB/s  |  %um %02us",
+                         E->lbl_downloading, pct, dl_gb, tot_gb, mbps, ht->remain_sec / 60u, ht->remain_sec % 60u);
+            } else {
+                snprintf(ptxt, sizeof(ptxt), "%s  %.0f%%  |  %.2f / %.2f GB  |  %um %02us",
+                         E->lbl_downloading, pct, dl_gb, tot_gb, ht->remain_sec / 60u, ht->remain_sec % 60u);
+            }
         } else {
             snprintf(ptxt, sizeof(ptxt), "%s  %.0f%%  |  %.2f / %.2f GB", E->lbl_downloading, pct, dl_gb, tot_gb);
+        }
+        np_text_draw_clipped(px + 18, py + 10, pw - 36, ptxt, 17, true, np_rgba(230, 245, 255, 255));
+        int bar_x = px + 18, bar_y = py + 40, bar_w = pw - 36, bar_h = 12;
+        np_gfx_round_rect(bar_x, bar_y, bar_w, bar_h, 6, np_rgba(255, 255, 255, 32));
+        int fill_w = (int)((double)bar_w * (pct / 100.0));
+        if (fill_w > 0) {
+            if (fill_w < 12) fill_w = 12;
+            if (fill_w > bar_w) fill_w = bar_w;
+            np_gfx_round_rect(bar_x, bar_y, fill_w, bar_h, 6, np_rgba(45, 185, 255, 255));
+        }
+    } else if ((g_app.dl.status == NP_DL_RUNNING || g_app.dl.status == NP_DL_INSTALLING) &&
+               g_app.dl.title_id[0] && strcmp(sel->id, g_app.dl.title_id) == 0) {
+        int px = hx, py = by + 154, pw = 560, ph = 64;
+        draw_glass_panel(px, py, pw, ph, 18,
+                         np_rgba(24, 46, 86, 195), np_rgba(10, 18, 38, 225),
+                         np_rgba(110, 205, 255, 165), true);
+        double pct = (g_app.dl.status == NP_DL_INSTALLING) ? 100.0
+                   : (g_app.dl.total > 0 ? (double)g_app.dl.downloaded * 100.0 / (double)g_app.dl.total : 0.0);
+        if (pct > 100.0) pct = 100.0;
+        const NpLangExtra *E = cur_lang_ex();
+        char ptxt[128];
+        if (g_app.dl.status == NP_DL_INSTALLING) {
+            snprintf(ptxt, sizeof(ptxt), "%s", g_app.dl.status_msg[0] ? g_app.dl.status_msg : "Installing...");
+        } else if (g_app.dl.total >= 1024ULL * 1024ULL * 1024ULL) {
+            double dl_gb = (double)g_app.dl.downloaded / (1024.0 * 1024.0 * 1024.0);
+            double tot_gb = (double)g_app.dl.total / (1024.0 * 1024.0 * 1024.0);
+            snprintf(ptxt, sizeof(ptxt), "%s  %.0f%%  |  %.2f / %.2f GB  |  %.1f MB/s",
+                     E->lbl_downloading, pct, dl_gb, tot_gb, g_app.dl.speed_mbps);
+        } else {
+            double dl_mb = (double)g_app.dl.downloaded / (1024.0 * 1024.0);
+            double tot_mb = (double)g_app.dl.total / (1024.0 * 1024.0);
+            snprintf(ptxt, sizeof(ptxt), "%s  %.0f%%  |  %.0f / %.0f MB  |  %.1f MB/s",
+                     E->lbl_downloading, pct, dl_mb, tot_mb, g_app.dl.speed_mbps);
         }
         np_text_draw_clipped(px + 18, py + 10, pw - 36, ptxt, 17, true, np_rgba(230, 245, 255, 255));
         int bar_x = px + 18, bar_y = py + 40, bar_w = pw - 36, bar_h = 12;
@@ -1546,27 +1843,117 @@ static void render_featured_page(void) {
     g_tile_scroll_x += (target_x - g_tile_scroll_x) * 0.22f;
 
     for (int i = 0; i < g_app.game_count; i++) {
-        int gx = 84 + i * stride - (int)g_tile_scroll_x;
-        if (gx + tile_sz < -40 || gx > NP_SCREEN_W + 40) continue;
-
         bool is_sel = (i == g_app.disc_idx);
-        int gy = base_y - (is_sel ? 10 : 0);
+        float target_a = is_sel ? 1.0f : 0.0f;
+        g_disc_anim[i] += (target_a - g_disc_anim[i]) * 0.24f;
+        if (fabsf(target_a - g_disc_anim[i]) < 0.002f) g_disc_anim[i] = target_a;
+        float anim = g_disc_anim[i];
+
+        int base_gx = 84 + i * stride - (int)g_tile_scroll_x;
+        if (base_gx + tile_sz < -60 || base_gx > NP_SCREEN_W + 60) continue;
+
+        /* PS5 Home Screen smooth scale-up (+24px) & lift (-14px) */
+        int grow = (int)(anim * 24.0f + 0.5f);
+        int cur_sz = tile_sz + grow;
+        int gx = base_gx - grow / 2;
+        int gy = base_y - (int)(anim * 14.0f + 0.5f) - grow / 2;
+        int rad = 20 + (int)(anim * 4.0f + 0.5f);
         const NpGame *g = &g_app.games[i];
 
+        float dl_pct = 0.0f;
+        bool in_prog = get_game_install_progress(g, &dl_pct);
+
+        /* Soft PS5 drop shadow beneath focused tile */
+        if (anim > 0.05f) {
+            uint8_t sh_a = (uint8_t)(anim * 95.0f);
+            np_gfx_round_rect(gx + 4, gy + 12, cur_sz, cur_sz, rad + 4, np_rgba(0, 6, 18, sh_a));
+        }
+
+        /* Advance synchronized PS5 Home Screen diagonal Shine wave (top-left -> bottom-right every ~3.2s) */
+        float ps5_sweep = -2.0f;
         if (is_sel) {
-            draw_crystal_active(gx - 10, gy - 10, tile_sz + 20, tile_sz + 20, 27);
+            static int s_last_disc = -1;
+            static float s_sheen_t = 0.0f;
+            if (g_app.disc_idx != s_last_disc) {
+                s_last_disc = g_app.disc_idx;
+                s_sheen_t = 0.0f;
+            } else {
+                s_sheen_t += (1.0f / 60.0f);
+                if (s_sheen_t >= 4.4f) s_sheen_t = 0.0f;
+            }
+            if (s_sheen_t < 1.95f) {
+                float u = s_sheen_t / 1.95f;
+                float eased = u * u * (3.0f - 2.0f * u);
+                ps5_sweep = -0.65f + eased * 3.30f; /* calm, luxurious PS5 glide from top-left to bottom-right */
+            }
+        }
+
+        /* Restore the luminous orbiting PS5 focus border on focused tile only (zero dual-tile sqrt stutter) */
+        if (is_sel && anim > 0.05f) {
+            int gap = in_prog ? 10 : (g->installed ? 9 : 7);
+            np_gfx_round_rect_glow_border(gx - gap, gy - gap, cur_sz + gap * 2, cur_sz + gap * 2,
+                                          rad + gap, 3, g_app.pulse_t * 2.15f,
+                                          np_rgba(175, 190, 212, 62),
+                                          np_rgba(255, 255, 255, 255),
+                                          np_rgba(235, 246, 255, 135),
+                                          anim);
         }
 
         if (g->icon.pixels) {
-            np_gfx_draw_img_rounded(&g->icon, gx, gy, tile_sz, tile_sz, 20, 255);
+            np_gfx_draw_img_rounded(&g->icon, gx, gy, cur_sz, cur_sz, rad, 255);
         } else {
-            draw_glass_panel(gx, gy, tile_sz, tile_sz, 20,
+            draw_glass_panel(gx, gy, cur_sz, cur_sz, rad,
                              np_rgba(36, 52, 82, 180), np_rgba(16, 24, 42, 215),
                              np_rgba(190, 220, 255, 70), true);
-            np_text_draw_clipped(gx + 20, gy + 112, tile_sz - 40, g->id, 22, true, np_rgba(175, 205, 245, 235));
+            np_text_draw_clipped(gx + 20, gy + cur_sz / 2 - 12, cur_sz - 40, g->id, 22, true, np_rgba(175, 205, 245, 235));
         }
+
+        /* Synchronized velvety PS5 diagonal light veil gliding across the icon from top-left to bottom-right */
+        if (anim > 0.35f && ps5_sweep > -1.0f) {
+            np_gfx_round_rect_sheen(gx, gy, cur_sz, cur_sz, rad, ps5_sweep, (uint8_t)(anim * 98.0f));
+        }
+
+        /* Active download/install: luminous PS5 Electric Blue progress ring sweeping clockwise around icon */
+        if (in_prog) {
+            np_gfx_round_rect_progress(gx - 3, gy - 3, cur_sz + 6, cur_sz + 6, rad + 3, 5,
+                                       dl_pct, g_app.pulse_t,
+                                       np_rgba(0, 114, 255, 255), np_rgba(68, 236, 255, 255));
+            char pbadge[16];
+            if (dl_pct < 0.0f) snprintf(pbadge, sizeof(pbadge), "...");
+            else snprintf(pbadge, sizeof(pbadge), "%d%%", (int)(dl_pct * 100.0f + 0.5f));
+            int pbw = np_text_measure(pbadge, 15, true) + 22;
+            int pbx = gx + cur_sz - pbw - 10;
+            int pby = gy + cur_sz - 38;
+            draw_glass_panel(pbx, pby, pbw, 28, 14,
+                             np_rgba(12, 128, 255, 238), np_rgba(6, 72, 195, 245),
+                             np_rgba(145, 235, 255, 230), true);
+            np_text_draw(pbx + 11, pby + 4, pbadge, 15, true, np_rgba(255, 255, 255, 255));
+        } else if (g->installed) {
+            /* Installed game distinction: fast luminous neon Emerald Green border (zero stutter) */
+            float gp = 0.78f + 0.22f * sinf(g_app.pulse_t * 2.8f);
+            if (is_sel) {
+                np_gfx_round_rect_glow_border(gx - 2, gy - 2, cur_sz + 4, cur_sz + 4, rad + 2, 4,
+                                              g_app.pulse_t * 2.2f,
+                                              np_rgba(16, 215, 115, 175),
+                                              np_rgba(185, 255, 225, 255),
+                                              np_rgba(28, 255, 145, 210),
+                                              gp);
+            } else {
+                np_gfx_round_rect_outline(gx - 5, gy - 5, cur_sz + 10, cur_sz + 10, rad + 5, 4,
+                                          np_rgba(28, 255, 145, (uint8_t)(72.0f * gp)));
+                np_gfx_round_rect_outline(gx - 2, gy - 2, cur_sz + 4, cur_sz + 4, rad + 2, 3,
+                                          np_rgba(48, 255, 158, (uint8_t)(235.0f * gp)));
+            }
+        }
+
         if (g->coming_soon) {
+            char sn_buf[32];
+            int64_t rem = game_release_remaining(g);
             const char *sn = cur_lang_v6()->badge_soon;
+            if (rem > 0) {
+                format_countdown_short(rem, sn_buf, sizeof(sn_buf));
+                sn = sn_buf;
+            }
             int sbw = np_text_measure(sn, 14, true) + 24;
             draw_glass_panel(gx + 14, gy + 14, sbw, 28, 14,
                              np_rgba(168, 85, 247, 225), np_rgba(105, 40, 195, 235),
@@ -1581,13 +1968,13 @@ static void render_featured_page(void) {
             np_text_draw(gx + 26, gy + 18, ub, 14, true, np_rgba(255, 255, 255, 255));
         }
         if (g->favorite) {
-            draw_glass_panel(gx + tile_sz - 42, gy + 14, 28, 28, 14,
+            draw_glass_panel(gx + cur_sz - 42, gy + 14, 28, 28, 14,
                              np_rgba(245, 185, 40, 235), np_rgba(195, 125, 15, 240),
                              np_rgba(255, 240, 180, 215), true);
-            np_text_draw(gx + tile_sz - 35, gy + 17, "*", 19, true, np_rgba(255, 255, 255, 255));
+            np_text_draw(gx + cur_sz - 35, gy + 17, "*", 19, true, np_rgba(255, 255, 255, 255));
         }
 
-        np_text_draw_clipped(gx + 4, gy + tile_sz + 18, tile_sz - 8, g->title, 20, is_sel,
+        np_text_draw_clipped(base_gx + 4, base_y + tile_sz + 24, tile_sz - 8, g->title, 20, is_sel,
                              is_sel ? np_rgba(255, 255, 255, 255) : np_rgba(195, 210, 232, 225));
     }
 }
@@ -1664,50 +2051,120 @@ static void render_browse_page(void) {
     g_app.grid_scroll_y += (target_y - g_app.grid_scroll_y) * 0.22f;
 
     for (int i = 0; i < g_app.filtered_count; i++) {
+        bool is_sel = (i == g_app.grid_sel);
+        float target_a = is_sel ? 1.0f : 0.0f;
+        g_grid_anim[i] += (target_a - g_grid_anim[i]) * 0.24f;
+        if (fabsf(target_a - g_grid_anim[i]) < 0.002f) g_grid_anim[i] = target_a;
+        float anim = g_grid_anim[i];
+
         int col = i % cols;
         int row = i / cols;
-        int gx = 84 + col * (card_w + gap_x);
-        int gy = top_y + row * (card_h + gap_y) - (int)g_app.grid_scroll_y;
-        if (gy + card_h < top_y - 20 || gy > 990) continue;
+        int grow = (int)(anim * 10.0f + 0.5f);
+        int cw = card_w + grow;
+        int ch = card_h + grow;
+        int gx = 84 + col * (card_w + gap_x) - grow / 2;
+        int gy = top_y + row * (card_h + gap_y) - (int)g_app.grid_scroll_y - (int)(anim * 6.0f + 0.5f) - grow / 2;
+        if (gy + ch < top_y - 20 || gy > 990) continue;
 
-        bool is_sel = (i == g_app.grid_sel);
         const NpGame *g = &g_app.games[g_app.filtered_idx[i]];
+        float dl_pct = 0.0f;
+        bool in_prog = get_game_install_progress(g, &dl_pct);
 
-        if (is_sel) {
-            np_gfx_round_rect_outline(gx - 9, gy - 9, card_w + 18, card_h + 18, 29, 3,
-                                      np_rgba(120, 205, 255, 145));
-            np_gfx_round_rect_outline(gx - 5, gy - 5, card_w + 10, card_h + 10, 25, 3,
-                                      np_rgba(255, 255, 255, 250));
+        if (is_sel && anim > 0.05f) {
+            int gap = in_prog ? 9 : (g->installed ? 8 : 6);
+            np_gfx_round_rect_glow_border(gx - gap, gy - gap, cw + gap * 2, ch + gap * 2,
+                                          22 + gap, 3, g_app.pulse_t * 1.75f,
+                                          np_rgba(185, 200, 218, 108),
+                                          np_rgba(255, 255, 255, 255),
+                                          np_rgba(215, 238, 255, 118),
+                                          anim);
         }
 
-        draw_glass_panel(gx, gy, card_w, card_h, 22,
+        draw_glass_panel(gx, gy, cw, ch, 22,
                          is_sel ? np_rgba(44, 66, 108, 175) : np_rgba(30, 44, 72, 148),
                          is_sel ? np_rgba(16, 26, 48, 210) : np_rgba(12, 18, 34, 195),
                          is_sel ? np_rgba(225, 242, 255, 145) : np_rgba(200, 225, 255, 68),
-                         true);
+                         is_sel);
 
         if (g->bg.pixels) {
-            np_gfx_draw_img_rounded(&g->bg, gx + 10, gy + 10, card_w - 20, 226, 15, 255);
+            np_gfx_draw_img_rounded(&g->bg, gx + 10, gy + 10, cw - 20, 226, 15, 255);
         } else if (g->icon.pixels) {
-            np_gfx_draw_img_rounded(&g->icon, gx + 10, gy + 10, card_w - 20, 226, 15, 255);
+            np_gfx_draw_img_rounded(&g->icon, gx + 10, gy + 10, cw - 20, 226, 15, 255);
+        }
+        if (anim > 0.35f) {
+            static int s_last_grid = -1;
+            static float s_grid_sheen_t = 0.0f;
+            if (g_app.grid_sel != s_last_grid) {
+                s_last_grid = g_app.grid_sel;
+                s_grid_sheen_t = 0.0f;
+            } else {
+                s_grid_sheen_t += (1.0f / 60.0f);
+                if (s_grid_sheen_t >= 4.4f) s_grid_sheen_t = 0.0f;
+            }
+            if (s_grid_sheen_t < 1.95f) {
+                float u = s_grid_sheen_t / 1.95f;
+                float eased = u * u * (3.0f - 2.0f * u);
+                float sweep = -0.65f + eased * 3.30f;
+                np_gfx_round_rect_sheen(gx + 10, gy + 10, cw - 20, 226, 15, sweep, (uint8_t)(anim * 98.0f));
+            }
         }
         if (g->icon.pixels && g->bg.pixels) {
             np_gfx_draw_img_rounded(&g->icon, gx + 20, gy + 154, 70, 70, 12, 255);
-            np_gfx_round_rect_outline(gx + 20, gy + 154, 70, 70, 12, 2, np_rgba(255, 255, 255, 200));
+            if (in_prog) {
+                np_gfx_round_rect_progress(gx + 18, gy + 152, 74, 74, 14, 4,
+                                           dl_pct, g_app.pulse_t,
+                                           np_rgba(0, 114, 255, 255), np_rgba(68, 236, 255, 255));
+            } else if (g->installed) {
+                /* Ultra-fast 60 FPS neon emerald outline on Browse mini-icons */
+                np_gfx_round_rect_outline(gx + 19, gy + 153, 72, 72, 13, 2, np_rgba(48, 255, 158, 240));
+            } else {
+                np_gfx_round_rect_outline(gx + 20, gy + 154, 70, 70, 12, 2, np_rgba(255, 255, 255, 200));
+            }
         }
+
+        if (in_prog) {
+            np_gfx_round_rect_progress(gx - 2, gy - 2, cw + 4, ch + 4, 24, 5,
+                                       dl_pct, g_app.pulse_t,
+                                       np_rgba(0, 114, 255, 255), np_rgba(68, 236, 255, 255));
+            char pbadge[16];
+            if (dl_pct < 0.0f) snprintf(pbadge, sizeof(pbadge), "...");
+            else snprintf(pbadge, sizeof(pbadge), "%d%%", (int)(dl_pct * 100.0f + 0.5f));
+            int pbw = np_text_measure(pbadge, 15, true) + 22;
+            int pbx = gx + cw - pbw - 18;
+            int pby = gy + 200;
+            draw_glass_panel(pbx, pby, pbw, 28, 14,
+                             np_rgba(12, 128, 255, 238), np_rgba(6, 72, 195, 245),
+                             np_rgba(145, 235, 255, 230), false);
+            np_text_draw(pbx + 11, pby + 4, pbadge, 15, true, np_rgba(255, 255, 255, 255));
+        } else if (g->installed) {
+            float gp = 0.78f + 0.22f * sinf(g_app.pulse_t * 2.8f);
+            if (is_sel) {
+                np_gfx_round_rect_outline(gx - 4, gy - 4, cw + 8, ch + 8, 26, 4,
+                                          np_rgba(28, 255, 145, (uint8_t)(72.0f * gp)));
+            }
+            np_gfx_round_rect_outline(gx - 1, gy - 1, cw + 2, ch + 2, 23, 3,
+                                      np_rgba(48, 255, 158, (uint8_t)(235.0f * gp)));
+        }
+
         if (g->coming_soon) {
+            char cs_buf[32];
+            int64_t rem = game_release_remaining(g);
             const char *cs = cur_lang_v6()->badge_coming_soon;
+            if (rem > 0) {
+                format_countdown_short(rem, cs_buf, sizeof(cs_buf));
+                cs = cs_buf;
+            }
             int bw = np_text_measure(cs, 14, true) + 28;
             draw_glass_panel(gx + 22, gy + 22, bw, 28, 14,
                              np_rgba(168, 85, 247, 225), np_rgba(105, 40, 195, 235),
-                             np_rgba(235, 200, 255, 190), true);
+                             np_rgba(235, 200, 255, 190), false);
             np_text_draw(gx + 36, gy + 26, cs, 14, true, np_rgba(255, 255, 255, 255));
         } else if (g->installed && g->update_available && g->patch_url[0]) {
             const char *ub = cur_lang_v6()->badge_update;
             int bw = np_text_measure(ub, 14, true) + 28;
             draw_glass_panel(gx + 22, gy + 22, bw, 28, 14,
                              np_rgba(24, 155, 255, 235), np_rgba(14, 92, 215, 240),
-                             np_rgba(185, 235, 255, 210), true);
+                             np_rgba(185, 235, 255, 210), false);
             np_text_draw(gx + 36, gy + 26, ub, 14, true, np_rgba(255, 255, 255, 255));
         } else if (g->installed) {
             int bw = np_text_measure(L->installed_badge, 15, true) + 28;
@@ -1717,13 +2174,13 @@ static void render_browse_page(void) {
             np_text_draw(gx + 36, gy + 26, L->installed_badge, 15, true, np_rgba(255, 255, 255, 255));
         }
         if (g->favorite) {
-            draw_glass_panel(gx + card_w - 50, gy + 22, 28, 28, 14,
+            draw_glass_panel(gx + cw - 50, gy + 22, 28, 28, 14,
                              np_rgba(245, 185, 40, 235), np_rgba(195, 125, 15, 240),
-                             np_rgba(255, 240, 180, 215), true);
-            np_text_draw(gx + card_w - 43, gy + 25, "*", 19, true, np_rgba(255, 255, 255, 255));
+                             np_rgba(255, 240, 180, 215), false);
+            np_text_draw(gx + cw - 43, gy + 25, "*", 19, true, np_rgba(255, 255, 255, 255));
         }
 
-        np_text_draw_clipped(gx + 18, gy + 248, card_w - 36, g->title, 21, true, np_rgba(255, 255, 255, 255));
+        np_text_draw_clipped(gx + 18, gy + 248, cw - 36, g->title, 21, true, np_rgba(255, 255, 255, 255));
         char meta[96];
         if (g->coming_soon) {
             snprintf(meta, sizeof(meta), "%s  |  %s", g->category, cur_lang_v6()->lbl_coming_soon);
@@ -1731,7 +2188,7 @@ static void render_browse_page(void) {
             const char *disp_ver = (g->patch_url[0] && g->patch_version[0]) ? g->patch_version : g->version;
             snprintf(meta, sizeof(meta), "%s  |  %s  |  v%s", g->category, g->size_str, disp_ver);
         }
-        np_text_draw_clipped(gx + 18, gy + 284, card_w - 36, meta, 17, false, np_rgba(182, 202, 230, 240));
+        np_text_draw_clipped(gx + 18, gy + 284, cw - 36, meta, 17, false, np_rgba(182, 202, 230, 240));
     }
 }
 
@@ -1871,67 +2328,110 @@ static void render_downloads_page(void) {
         y += 224;
     }
 
-    if (g_local_pkg_count == 0) {
-        if (g_app.dl.status == NP_DL_IDLE && g_app.bgft_track_count == 0) {
+    int lcnt = library_game_count();
+    if (g_app.dl_sel >= lcnt) g_app.dl_sel = (lcnt > 0) ? (lcnt - 1) : 0;
+
+    if (lcnt == 0) {
+        if (g_app.bgft_track_count == 0) {
             draw_glass_panel(lx, y, lw, 190, 26,
                              np_rgba(30, 44, 72, 145), np_rgba(12, 18, 34, 185),
                              np_rgba(200, 225, 255, 76), true);
-            int tw1 = np_text_measure(L->dl_no_local, 24, true);
+            bool is_ar = (strcmp(L->code, "AR") == 0);
+            const char *empty_t = is_ar ? "لا توجد ألعاب مثبتة بعد" : "No installed games yet";
+            int tw1 = np_text_measure(empty_t, 24, true);
             int tw2 = np_text_measure(L->dl_no_local_sub, 19, false);
-            np_text_draw(lx + (lw - tw1) / 2, y + 60, L->dl_no_local, 24, true, np_rgba(245, 250, 255, 250));
+            np_text_draw(lx + (lw - tw1) / 2, y + 60, empty_t, 24, true, np_rgba(245, 250, 255, 250));
             np_text_draw(lx + (lw - tw2) / 2, y + 104, L->dl_no_local_sub, 19, false, np_rgba(185, 205, 232, 238));
         }
     } else {
+        const NpLangExtra *E = cur_lang_ex();
+        const NpLangManage *M = cur_lang_mg();
         char hdr[128];
-        snprintf(hdr, sizeof(hdr), "%s (%d  |  %.2f GB)", L->dl_local_pkgs, g_local_pkg_count, g_local_pkg_total_gb);
+        snprintf(hdr, sizeof(hdr), "%s (%d)", L->cat_installed, lcnt);
         np_text_draw(lx + 4, y, hdr, 20, true, np_rgba(205, 224, 250, 245));
         y += 38;
-        int max_rows = (g_app.dl.status != NP_DL_IDLE) ? 4 : 6;
+        int max_rows = (g_app.bgft_track_count > 0) ? 5 : 6;
         int start = 0;
         if (g_app.dl_sel >= max_rows) start = g_app.dl_sel - (max_rows - 1);
-        for (int i = start; i < g_local_pkg_count && (i - start) < max_rows; i++) {
-            const LocalPkg *lp = &g_local_pkgs[i];
+        for (int i = start; i < lcnt && (i - start) < max_rows; i++) {
+            NpGame *g = library_game_at(i);
+            if (!g) break;
             bool sel = (i == g_app.dl_sel);
             if (sel) {
-                np_gfx_round_rect_vgrad(lx, y, lw, 86, 20,
+                np_gfx_round_rect_vgrad(lx, y, lw, 92, 20,
                                         np_rgba(255, 255, 255, 248), np_rgba(218, 234, 255, 238));
-                np_gfx_round_rect_outline(lx, y, lw, 86, 20, 1, np_rgba(255, 255, 255, 255));
+                np_gfx_round_rect_outline(lx, y, lw, 92, 20, 1, np_rgba(255, 255, 255, 255));
             } else {
-                draw_glass_panel(lx, y, lw, 86, 20,
+                draw_glass_panel(lx, y, lw, 92, 20,
                                  np_rgba(30, 44, 72, 145), np_rgba(12, 18, 34, 185),
                                  np_rgba(200, 225, 255, 65), false);
             }
 
+            /* Game thumbnail icon (68x68 rounded) */
+            int ix = lx + 16, iy = y + 12, isz = 68;
+            if (g->icon_loaded && g->icon.pixels) {
+                np_gfx_draw_img_rounded(&g->icon, ix, iy, isz, isz, 12, 255);
+            } else {
+                np_gfx_round_rect(ix, iy, isz, isz, 12,
+                                  sel ? np_rgba(28, 46, 82, 220) : np_rgba(255, 255, 255, 24));
+            }
+
             uint32_t title_col = sel ? np_rgba(10, 14, 24, 255) : np_rgba(255, 255, 255, 255);
             uint32_t sub_col   = sel ? np_rgba(40, 58, 88, 245) : np_rgba(165, 192, 230, 240);
-            np_text_draw_clipped(lx + 28, y + 15, lw - 260, lp->name, 21, true, title_col);
+            int tx = ix + isz + 18;
+            int max_tw = sel ? (lw - (tx - lx) - 430) : (lw - (tx - lx) - 180);
+            np_text_draw_clipped(tx, y + 18, max_tw, g->title, 22, true, title_col);
 
-            char sz[96];
-            double gb = (double)lp->size_bytes / (1024.0 * 1024.0 * 1024.0);
-            if (gb >= 1.0) snprintf(sz, sizeof(sz), "%.2f GB   |   %s", gb, lp->drive_label);
-            else snprintf(sz, sizeof(sz), "%.1f MB   |   %s", (double)lp->size_bytes / (1024.0 * 1024.0), lp->drive_label);
-            np_text_draw(lx + 28, y + 49, sz, 17, false, sub_col);
+            char sub[144];
+            const char *ver = g->installed_ver[0] ? g->installed_ver : g->version;
+            snprintf(sub, sizeof(sub), "%s   •   %s   •   %s",
+                     g->id, ver[0] ? ver : "v1.00", g->size_str[0] ? g->size_str : "PS5");
+            np_text_draw_clipped(tx, y + 52, max_tw, sub, 17, false, sub_col);
 
             if (sel) {
-                int aw = np_text_measure(L->dl_press_install, 18, true);
-                np_text_draw(lx + lw - 28 - aw, y + 32, L->dl_press_install, 18, true, np_rgba(15, 95, 215, 255));
+                const char *x_act = (g->update_available && g->patch_url[0]) ? E->btn_update : E->btn_launch;
+                int w_tri = np_gfx_measure_ps_btn("TRI", M->btn_manage) + 32;
+                int w_x   = np_gfx_measure_ps_btn("X", x_act) + 32;
+                int bx_tri = lx + lw - 18 - w_tri;
+                int bx_x   = bx_tri - 12 - w_x;
+                int py_btn = y + 22;
+                int ph_btn = 48;
+                /* Blue pill for X Launch / Update */
+                np_gfx_round_rect_vgrad(bx_x, py_btn, w_x, ph_btn, 24,
+                                        np_rgba(26, 124, 240, 250), np_rgba(14, 76, 185, 252));
+                np_gfx_round_rect_outline(bx_x, py_btn, w_x, ph_btn, 24, 1, np_rgba(155, 218, 255, 190));
+                np_gfx_draw_ps_btn(bx_x + 16, py_btn + 6, "X", x_act);
+                /* Dark crimson pill for TRI Manage / Delete */
+                np_gfx_round_rect_vgrad(bx_tri, py_btn, w_tri, ph_btn, 24,
+                                        np_rgba(155, 38, 58, 245), np_rgba(95, 20, 34, 250));
+                np_gfx_round_rect_outline(bx_tri, py_btn, w_tri, ph_btn, 24, 1, np_rgba(255, 165, 180, 175));
+                np_gfx_draw_ps_btn(bx_tri + 16, py_btn + 6, "TRI", M->btn_manage);
+            } else if (g->update_available && g->patch_url[0]) {
+                char ubadge[32];
+                snprintf(ubadge, sizeof(ubadge), "UPDATE v%s",
+                         g->patch_version[0] ? g->patch_version : "NEW");
+                int ubw = np_text_measure(ubadge, 14, true) + 24;
+                draw_glass_panel(lx + lw - 22 - ubw, y + 30, ubw, 32, 16,
+                                 np_rgba(35, 165, 255, 220), np_rgba(18, 95, 195, 235),
+                                 np_rgba(165, 230, 255, 195), true);
+                np_text_draw(lx + lw - 22 - ubw + 12, y + 37, ubadge, 14, true, np_rgba(255, 255, 255, 255));
             }
-            y += 98;
+            y += 104;
         }
     }
 
     /* ==================== RIGHT COLUMN (x=1252..1836, w=584): Live STORAGE + Attractive Support QR ==================== */
     int rx = 1252, rw = 584, ry = 186;
 
-    /* 1. Live Storage Card (Internal + USB Drive 0 with usage bars) */
-    draw_glass_panel(rx, ry, rw, 276, 26,
+    /* 1. Live Storage Card (Internal storage usage bar) */
+    draw_glass_panel(rx, ry, rw, 178, 26,
                      np_rgba(34, 52, 86, 160), np_rgba(14, 22, 40, 200),
                      np_rgba(205, 230, 255, 88), true);
     np_text_draw(rx + 28, ry + 22, L->dl_storage, 18, true, np_rgba(150, 205, 255, 255));
 
     /* Internal Storage Bar */
-    int iy = ry + 62;
-    draw_glass_panel(rx + 24, iy, rw - 48, 92, 18,
+    int iy = ry + 60;
+    draw_glass_panel(rx + 24, iy, rw - 48, 94, 18,
                      np_rgba(55, 95, 165, 115), np_rgba(22, 38, 72, 165),
                      np_rgba(165, 215, 255, 95), false);
     np_text_draw(rx + 42, iy + 14, L->dl_internal_lbl, 19, true, np_rgba(255, 255, 255, 255));
@@ -1949,35 +2449,10 @@ static void render_downloads_page(void) {
         np_gfx_round_rect_hgrad(bar_x, bar_y, ifill, 10, 5, np_rgba(56, 189, 248, 255), np_rgba(220, 245, 255, 255));
     }
     snprintf(used_s, sizeof(used_s), "%.1f GB / %.1f GB %s", g_int_used_gb, g_int_total_gb, L->dl_used_of);
-    np_text_draw(rx + 42, iy + 63, used_s, 16, false, np_rgba(195, 215, 242, 238));
-
-    /* USB Drive 0 Bar */
-    int uy = ry + 168;
-    draw_glass_panel(rx + 24, uy, rw - 48, 86, 18,
-                     np_rgba(255, 255, 255, 20), np_rgba(14, 22, 42, 150),
-                     np_rgba(195, 220, 255, 65), false);
-    np_text_draw(rx + 42, uy + 14, L->dl_usb_lbl, 19, true, np_rgba(240, 248, 255, 248));
-    if (g_usb_connected && g_usb_total_gb > 0.1) {
-        snprintf(free_s, sizeof(free_s), "%.1f GB %s", g_usb_free_gb, L->dl_free);
-        int fw_u = np_text_measure(free_s, 18, true);
-        np_text_draw(rx + rw - 42 - fw_u, uy + 15, free_s, 18, true, np_rgba(95, 245, 175, 255));
-        np_gfx_round_rect(bar_x, uy + 45, bar_w, 10, 5, np_rgba(255, 255, 255, 34));
-        double uratio = g_usb_used_gb / g_usb_total_gb;
-        if (uratio > 1.0) uratio = 1.0;
-        int ufill = (int)(bar_w * uratio);
-        if (ufill > 8) {
-            np_gfx_round_rect_hgrad(bar_x, uy + 45, ufill, 10, 5, np_rgba(36, 220, 145, 255), np_rgba(170, 255, 220, 255));
-        }
-        snprintf(used_s, sizeof(used_s), "%.1f GB / %.1f GB %s", g_usb_used_gb, g_usb_total_gb, L->dl_used_of);
-        np_text_draw(rx + 42, uy + 60, used_s, 16, false, np_rgba(185, 208, 236, 235));
-    } else {
-        int nw = np_text_measure(L->dl_not_connected, 17, false);
-        np_text_draw(rx + rw - 42 - nw, uy + 15, L->dl_not_connected, 17, false, np_rgba(165, 185, 215, 220));
-        np_gfx_round_rect(bar_x, uy + 48, bar_w, 8, 4, np_rgba(255, 255, 255, 20));
-    }
+    np_text_draw(rx + 42, iy + 64, used_s, 16, false, np_rgba(195, 215, 242, 238));
 
     /* 2. Distinctive, Attractive "Buy me a coffee" (Ko-fi) Support Card */
-    int sy = ry + 292;
+    int sy = ry + 196;
     draw_glass_panel(rx, sy, rw, 228, 26,
                      np_rgba(78, 56, 118, 175), np_rgba(22, 24, 54, 215),
                      np_rgba(255, 192, 130, 145), true);
@@ -2030,12 +2505,16 @@ static void render_settings_page(void) {
     const NpStrings *L = cur_lang();
     draw_shadow_text(84, 124, 500, L->set_title, 36, np_rgba(255, 255, 255, 255));
 
-    const char *s_titles[6] = {
+    bool is_ar = (strcmp(L->code, "AR") == 0);
+    const char *ds_title = is_ar ? "اهتزاز وسماعة DualSense" : "DualSense Haptics";
+    const char *ds_desc  = is_ar ? "تشغيل أو إيقاف اهتزاز الإيقاع والموسيقى في يد DualSense بشكل مستقل عن موسيقى التلفاز."
+                                 : "Enable or disable beat-synced DualSense vibration and speaker music independently from TV music.";
+
+    const char *s_titles[5] = {
         L->set_language,
         L->set_pkg_downloads,
-        L->set_disk,
-        L->set_delete_after,
         L->set_music,
+        ds_title,
         L->set_support
     };
     char lang_val[64];
@@ -2044,7 +2523,7 @@ static void render_settings_page(void) {
     } else {
         snprintf(lang_val, sizeof(lang_val), "%s", L->name);
     }
-    const char *s_vals[6];
+    const char *s_vals[5];
     s_vals[0] = lang_val;
     s_vals[1] = (g_app.pkg_dl_mode == 0) ? L->val_ask
 #if NP_ENABLE_DISK_DOWNLOAD
@@ -2052,28 +2531,26 @@ static void render_settings_page(void) {
 #else
               : L->val_direct_queue;
 #endif
-    s_vals[2] = (g_app.dl_disk == 0) ? L->val_ask
-              : (g_app.dl_disk == 1) ? L->dl_internal : L->dl_usb;
-    s_vals[3] = g_app.delete_pkg_after ? L->val_on : L->val_off;
-    s_vals[4] = (g_app.bgm_volume > 0) ? L->val_on : L->val_off;
-    s_vals[5] = "@youss17x  |  GitHub";
+    s_vals[2] = (g_app.bgm_volume > 0) ? L->val_on : L->val_off;
+    s_vals[3] = g_app.dualsense_haptics ? L->val_on : L->val_off;
+    s_vals[4] = "@youss17x  |  GitHub";
 
-    /* Frosted Glass Left Sidebar (x=84..660, 6 clean items) */
+    /* Frosted Glass Left Sidebar (x=84..660, 5 clean items) */
     int sy = 188;
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 5; i++) {
         bool sel = (i == g_app.settings_btn);
         if (sel) {
-            np_gfx_round_rect_vgrad(84, sy, 576, 86, 20,
+            np_gfx_round_rect_vgrad(84, sy, 576, 86, 18,
                                     np_rgba(255, 255, 255, 248), np_rgba(218, 234, 255, 238));
-            np_gfx_round_rect_outline(84, sy, 576, 86, 20, 1, np_rgba(255, 255, 255, 255));
+            np_gfx_round_rect_outline(84, sy, 576, 86, 18, 1, np_rgba(255, 255, 255, 255));
         } else {
-            draw_glass_panel(84, sy, 576, 86, 20,
+            draw_glass_panel(84, sy, 576, 86, 18,
                              np_rgba(30, 44, 72, 145), np_rgba(12, 18, 34, 185),
                              np_rgba(200, 225, 255, 65), false);
         }
-        np_text_draw_clipped(112, sy + 16, 520, s_titles[i], 21, true,
+        np_text_draw_clipped(112, sy + 17, 520, s_titles[i], 20, true,
                              sel ? np_rgba(10, 14, 24, 255) : np_rgba(255, 255, 255, 255));
-        np_text_draw_clipped(112, sy + 48, 520, s_vals[i], 17, false,
+        np_text_draw_clipped(112, sy + 47, 520, s_vals[i], 16, false,
                              sel ? np_rgba(25, 90, 195, 255) : np_rgba(170, 194, 228, 240));
         sy += 102;
     }
@@ -2085,7 +2562,7 @@ static void render_settings_page(void) {
                      np_rgba(205, 230, 255, 88), true);
 
     int idx = g_app.settings_btn;
-    if (idx < 0 || idx >= 6) idx = 0;
+    if (idx < 0 || idx >= 5) idx = 0;
     np_text_draw(rx + 44, ry + 34, s_titles[idx], 32, true, np_rgba(255, 255, 255, 255));
 
     if (idx == 0) {
@@ -2117,26 +2594,19 @@ static void render_settings_page(void) {
     } else if (idx == 1) {
         np_text_draw(rx + 44, ry + 82, L->set_pkg_desc, 20, false, np_rgba(195, 212, 238, 240));
         const char *opt_lbl[3] = { L->set_pkg_opt0, L->set_pkg_opt1, L->set_pkg_opt2 };
-        for (int o = 0; o < 3; o++) {
+        int opt_cnt = NP_ENABLE_DISK_DOWNLOAD ? 3 : 2;
+        for (int o = 0; o < opt_cnt; o++) {
             int oy = ry + 142 + o * 86;
-            bool is_soon = (!NP_ENABLE_DISK_DOWNLOAD && o == 2);
-            bool act = is_soon ? false
-                     : (NP_ENABLE_DISK_DOWNLOAD ? (g_app.pkg_dl_mode == o)
-                                                : ((o == 0 && g_app.pkg_dl_mode == 0) || (o == 1 && g_app.pkg_dl_mode != 0)));
+            bool act = NP_ENABLE_DISK_DOWNLOAD
+                     ? (g_app.pkg_dl_mode == o)
+                     : ((o == 0 && g_app.pkg_dl_mode == 0) || (o == 1 && g_app.pkg_dl_mode != 0));
             if (act) {
                 np_gfx_round_rect_vgrad(rx + 44, oy, 780, 68, 18,
                                         np_rgba(255, 255, 255, 248), np_rgba(218, 234, 255, 236));
             } else {
                 draw_glass_panel(rx + 44, oy, 780, 68, 18,
-                                 np_rgba(255, 255, 255, is_soon ? 12 : 24), np_rgba(16, 26, 46, is_soon ? 95 : 130),
-                                 np_rgba(200, 225, 255, is_soon ? 32 : 55), false);
-            }
-            if (is_soon) {
-                draw_glass_panel(rx + 44 + 780 - 108, oy + 18, 86, 32, 16,
-                                 np_rgba(56, 152, 238, 165), np_rgba(28, 92, 178, 185),
-                                 np_rgba(160, 220, 255, 165), true);
-                int sw = np_text_measure("SOON", 14, true);
-                np_text_draw(rx + 44 + 780 - 108 + (86 - sw) / 2, oy + 25, "SOON", 14, true, np_rgba(255, 255, 255, 255));
+                                 np_rgba(255, 255, 255, 24), np_rgba(16, 26, 46, 130),
+                                 np_rgba(200, 225, 255, 55), false);
             }
             np_gfx_round_rect(rx + 66, oy + 23, 22, 22, 11,
                               act ? np_rgba(25, 135, 255, 255) : np_rgba(255, 255, 255, 55));
@@ -2144,57 +2614,32 @@ static void render_settings_page(void) {
                          act ? np_rgba(10, 14, 24, 255) : np_rgba(235, 244, 255, 245));
         }
     } else if (idx == 2) {
-        np_text_draw(rx + 44, ry + 82, L->set_disk_desc, 20, false, np_rgba(195, 212, 238, 240));
-        char d_lbl[3][128];
-        snprintf(d_lbl[0], sizeof(d_lbl[0]), "%s  (Internal / USB)", L->val_ask);
-        snprintf(d_lbl[1], sizeof(d_lbl[1]), "%s  (%.1f GB %s)", L->dl_internal, g_int_free_gb, L->dl_free);
-        if (g_usb_connected && g_usb_total_gb > 0.1) {
-            snprintf(d_lbl[2], sizeof(d_lbl[2]), "%s  (%.1f GB %s)", L->dl_usb, g_usb_free_gb, L->dl_free);
-        } else {
-            snprintf(d_lbl[2], sizeof(d_lbl[2]), "%s  -  %s", L->dl_usb, L->dl_not_connected);
-        }
-        for (int o = 0; o < 3; o++) {
-            int oy = ry + 142 + o * 86;
-            bool act = (g_app.dl_disk == o);
-            if (act) {
-                np_gfx_round_rect_vgrad(rx + 44, oy, 820, 68, 18,
-                                        np_rgba(255, 255, 255, 248), np_rgba(218, 234, 255, 236));
-            } else {
-                draw_glass_panel(rx + 44, oy, 820, 68, 18,
-                                 np_rgba(255, 255, 255, 24), np_rgba(16, 26, 46, 130),
-                                 np_rgba(200, 225, 255, 55), false);
-            }
-            np_gfx_round_rect(rx + 66, oy + 23, 22, 22, 11,
-                              act ? np_rgba(25, 135, 255, 255) : np_rgba(255, 255, 255, 55));
-            np_text_draw(rx + 106, oy + 22, d_lbl[o], 21, true,
-                         act ? np_rgba(10, 14, 24, 255) : np_rgba(235, 244, 255, 245));
-        }
-    } else if (idx == 3) {
-        np_text_draw(rx + 44, ry + 82, L->set_del_desc, 20, false, np_rgba(195, 212, 238, 240));
-        const char *opt_lbl[2] = { L->set_del_opt0, L->set_del_opt1 };
-        for (int o = 0; o < 2; o++) {
-            int oy = ry + 146 + o * 88;
-            bool act = ((o == 0) == g_app.delete_pkg_after);
-            if (act) {
-                np_gfx_round_rect_vgrad(rx + 44, oy, 780, 70, 18,
-                                        np_rgba(255, 255, 255, 248), np_rgba(218, 234, 255, 236));
-            } else {
-                draw_glass_panel(rx + 44, oy, 780, 70, 18,
-                                 np_rgba(255, 255, 255, 24), np_rgba(16, 26, 46, 130),
-                                 np_rgba(200, 225, 255, 55), false);
-            }
-            np_gfx_round_rect(rx + 66, oy + 24, 22, 22, 11,
-                              act ? np_rgba(25, 135, 255, 255) : np_rgba(255, 255, 255, 55));
-            np_text_draw(rx + 106, oy + 23, opt_lbl[o], 21, true,
-                         act ? np_rgba(10, 14, 24, 255) : np_rgba(235, 244, 255, 245));
-        }
-    } else if (idx == 4) {
-        /* Music: On / Off (second to last) */
+        /* Music: On / Off */
         np_text_draw(rx + 44, ry + 82, L->set_music_desc, 20, false, np_rgba(195, 212, 238, 240));
         const char *opt_lbl[2] = { L->val_on, L->val_off };
         for (int o = 0; o < 2; o++) {
             int oy = ry + 146 + o * 88;
             bool act = ((o == 0) == (g_app.bgm_volume > 0));
+            if (act) {
+                np_gfx_round_rect_vgrad(rx + 44, oy, 640, 70, 18,
+                                        np_rgba(255, 255, 255, 248), np_rgba(218, 234, 255, 236));
+            } else {
+                draw_glass_panel(rx + 44, oy, 640, 70, 18,
+                                 np_rgba(255, 255, 255, 24), np_rgba(16, 26, 46, 130),
+                                 np_rgba(200, 225, 255, 55), false);
+            }
+            np_gfx_round_rect(rx + 66, oy + 24, 22, 22, 11,
+                              act ? np_rgba(25, 135, 255, 255) : np_rgba(255, 255, 255, 55));
+            np_text_draw(rx + 106, oy + 22, opt_lbl[o], 22, true,
+                         act ? np_rgba(10, 14, 24, 255) : np_rgba(235, 244, 255, 245));
+        }
+    } else if (idx == 3) {
+        /* DualSense Haptics & Speaker Music: On / Off (independent of TV Music) */
+        np_text_draw_wrapped(rx + 44, ry + 82, rw - 88, 2, ds_desc, 20, false, np_rgba(195, 212, 238, 240));
+        const char *opt_lbl[2] = { L->val_on, L->val_off };
+        for (int o = 0; o < 2; o++) {
+            int oy = ry + 162 + o * 88;
+            bool act = ((o == 0) == g_app.dualsense_haptics);
             if (act) {
                 np_gfx_round_rect_vgrad(rx + 44, oy, 640, 70, 18,
                                         np_rgba(255, 255, 255, 248), np_rgba(218, 234, 255, 236));
@@ -2269,16 +2714,18 @@ static void render_ps5_footer(void) {
     const NpStrings *L = cur_lang();
     int x = 84, y = 1012;
     if (g_app.page == NP_PAGE_DOWNLOADS) {
-        if (g_app.dl.status == NP_DL_RUNNING) {
-            draw_footer_glass_btn(&x, y, "X", g_app.dl.pause_requested ? L->dl_btn_resume : L->dl_btn_pause);
-            draw_footer_glass_btn(&x, y, "O", L->dl_btn_cancel);
-            draw_footer_glass_btn(&x, y, "L1/R1", L->btn_switch_tab);
+        const NpLangExtra *E = cur_lang_ex();
+        const NpLangManage *M = cur_lang_mg();
+        NpGame *sel = active_game();
+        if (sel) {
+            const char *x_lbl = (sel->update_available && sel->patch_url[0]) ? E->btn_update : E->btn_launch;
+            draw_footer_glass_btn(&x, y, "X", x_lbl);
+            draw_footer_glass_btn(&x, y, "TRI", M->btn_manage);
+            draw_footer_glass_btn(&x, y, "SQR", E->btn_info);
         } else {
-            draw_footer_glass_btn(&x, y, "X", L->dl_btn_install_pkg);
-            draw_footer_glass_btn(&x, y, "TRI", L->dl_btn_delete_pkg);
             draw_footer_glass_btn(&x, y, "SQR", L->dl_btn_refresh);
-            draw_footer_glass_btn(&x, y, "L1/R1", L->btn_switch_tab);
         }
+        draw_footer_glass_btn(&x, y, "L1/R1", L->btn_switch_tab);
     } else if (g_app.page == NP_PAGE_SETTINGS) {
         const NpLangExtra *E = cur_lang_ex();
         draw_footer_glass_btn(&x, y, "X", L->btn_change_apply);
@@ -2296,12 +2743,54 @@ static void render_ps5_footer(void) {
         }
         draw_footer_glass_btn(&x, y, "X", x_lbl);
         if (sel) draw_footer_glass_btn(&x, y, "SQR", E->btn_info);
+        if (g_app.page == NP_PAGE_DISCOVER && sel && sel->mod_count > 0) {
+            draw_footer_glass_btn(&x, y, "TRI", cur_lang_v6()->btn_mods);
+        }
         if (g_app.page == NP_PAGE_BROWSE) {
             draw_footer_glass_btn(&x, y, "TRI", E->btn_search);
             draw_footer_glass_btn(&x, y, "L2/R2", L->btn_category);
         }
         draw_footer_glass_btn(&x, y, "L1/R1", L->btn_switch_tab);
         draw_footer_glass_btn(&x, y, "OPT", L->btn_settings);
+    }
+
+    /* Right-aligned Hold-Circle (O) Exit button — pixel-matched to draw_footer_glass_btn (50px tall at y-7) */
+    if (g_app.modal == NP_MODAL_NONE && !g_app.force_update_required && !g_app.update_popup_open) {
+        bool is_ar = (strcmp(L->code, "AR") == 0);
+        const char *exit_lbl = is_ar ? "إغلاق (مطولاً)" : "Hold to Exit";
+        int iw = np_gfx_measure_ps_btn("O", exit_lbl);
+        int pad_x = 20;
+        int pw = iw + pad_x * 2;
+        int ph = 50;
+        int ex = NP_SCREEN_W - 84 - pw;
+        int ey = y - 7;
+        float h = g_exit_hold;
+
+        uint8_t top_r = (uint8_t)(255 - (int)(20.0f * h));
+        uint8_t top_g = (uint8_t)(255 - (int)(185.0f * h));
+        uint8_t top_b = (uint8_t)(255 - (int)(170.0f * h));
+        uint8_t top_a = (uint8_t)(26 + (int)(155.0f * h));
+        uint8_t bot_r = (uint8_t)(16 + (int)(135.0f * h));
+        uint8_t bot_g = (uint8_t)(24 + (int)(4.0f * h));
+        uint8_t bot_b = (uint8_t)(46 + (int)(14.0f * h));
+        uint8_t rim_r = (uint8_t)(210 + (int)(45.0f * h));
+        uint8_t rim_g = (uint8_t)(235 - (int)(120.0f * h));
+        uint8_t rim_b = (uint8_t)(255 - (int)(125.0f * h));
+
+        draw_glass_panel(ex, ey, pw, ph, 25,
+                         np_rgba(top_r, top_g, top_b, top_a),
+                         np_rgba(bot_r, bot_g, bot_b, (uint8_t)(140 + (int)(85.0f * h))),
+                         np_rgba(rim_r, rim_g, rim_b, (uint8_t)(95 + (int)(135.0f * h))), true);
+
+        np_gfx_draw_ps_btn(ex + pad_x, y, "O", exit_lbl);
+
+        if (h > 0.01f) {
+            /* Sweeping luminous coral-red ring dead-centered on the 36x36 O icon and around the 50px Exit pill */
+            np_gfx_round_rect_progress(ex + pad_x - 2, y - 2, 40, 40, 20, 4, h, g_app.pulse_t,
+                                       np_rgba(255, 68, 92, 255), np_rgba(255, 195, 205, 255));
+            np_gfx_round_rect_progress(ex - 2, ey - 2, pw + 4, ph + 4, 27, 3, h, g_app.pulse_t,
+                                       np_rgba(255, 58, 86, 255), np_rgba(255, 175, 190, 255));
+        }
     }
 }
 
@@ -2349,30 +2838,18 @@ static void render_detail_modal(const NpGame *g) {
         strncpy(primary_lbl, L->btn_install, sizeof(primary_lbl) - 1);
         primary_lbl[sizeof(primary_lbl) - 1] = '\0';
     }
+#if NP_ENABLE_DISK_DOWNLOAD
     const char *btns[2] = { primary_lbl, L->btn_download };
     const int bw = 268, bh = 66, gap = 28;
     int start_x = mx + (mw - (bw * 2 + gap)) / 2;
     int by = my + 92;
     for (int i = 0; i < 2; i++) {
         int bx = start_x + i * (bw + gap);
-        bool is_soon = (!NP_ENABLE_DISK_DOWNLOAD && i == 1);
-        bool sel = is_soon ? false : (NP_ENABLE_DISK_DOWNLOAD ? (i == g_app.detail_btn) : (i == 0));
+        bool sel = (i == g_app.detail_btn);
         if (sel) {
             draw_crystal_active(bx, by, bw, bh, 33);
             int tw = np_text_measure(btns[i], 23, true);
             np_text_draw(bx + (bw - tw) / 2, by + 19, btns[i], 23, true, np_rgba(255, 255, 255, 255));
-        } else if (is_soon) {
-            draw_glass_panel(bx, by, bw, bh, 33,
-                             np_rgba(255, 255, 255, 14), np_rgba(14, 22, 42, 120),
-                             np_rgba(180, 210, 245, 52), false);
-            int tw = np_text_measure(btns[i], 21, true);
-            np_text_draw(bx + 24, by + 20, btns[i], 21, true, np_rgba(175, 195, 222, 165));
-            draw_glass_panel(bx + bw - 88, by + 18, 70, 30, 15,
-                             np_rgba(56, 152, 238, 175), np_rgba(28, 92, 178, 195),
-                             np_rgba(160, 220, 255, 175), true);
-            int sw = np_text_measure("SOON", 13, true);
-            np_text_draw(bx + bw - 88 + (70 - sw) / 2, by + 25, "SOON", 13, true, np_rgba(255, 255, 255, 255));
-            (void)tw;
         } else {
             draw_glass_panel(bx, by, bw, bh, 33,
                              np_rgba(255, 255, 255, 26), np_rgba(18, 28, 52, 145),
@@ -2381,6 +2858,14 @@ static void render_detail_modal(const NpGame *g) {
             np_text_draw(bx + (bw - tw) / 2, by + 19, btns[i], 23, true, np_rgba(235, 245, 255, 240));
         }
     }
+#else
+    const int bw = 310, bh = 66;
+    int bx = mx + (mw - bw) / 2;
+    int by = my + 92;
+    draw_crystal_active(bx, by, bw, bh, 33);
+    int tw = np_text_measure(primary_lbl, 23, true);
+    np_text_draw(bx + (bw - tw) / 2, by + 19, primary_lbl, 23, true, np_rgba(255, 255, 255, 255));
+#endif
 
     int back_w = np_gfx_measure_ps_btn("O", L->btn_back);
     np_gfx_draw_ps_btn(mx + (mw - back_w) / 2, my + mh - 50, "O", L->btn_back);
@@ -2562,6 +3047,51 @@ static void render_toast(void) {
     np_text_draw(tx + 34, ty + 13, g_app.toast_msg, 22, true, np_rgba(255, 255, 255, 255));
 }
 
+static int g_hero_slot_cap = 3;
+
+static void hero_init_pool_once(void) {
+    if (g_hero_pool_init) return;
+    g_hero_pool_init = true;
+    const size_t slot_px = (size_t)NP_SCREEN_W * (size_t)NP_HERO_H;
+    const size_t total_bytes = (size_t)NP_HERO_SLOTS * slot_px * sizeof(uint32_t);
+    g_hero_onion_pool = (uint32_t *)np_gfx_alloc_onion(total_bytes);
+    if (g_hero_onion_pool) {
+        for (int s = 0; s < NP_HERO_SLOTS; s++) {
+            g_hero_slots[s] = g_hero_onion_pool + (size_t)s * slot_px;
+        }
+        g_hero_slot_cap = NP_HERO_SLOTS;
+    } else {
+        for (int s = 0; s < 3; s++) {
+            g_hero_slots[s] = g_hero_fallback_slots[s];
+        }
+        g_hero_slot_cap = 3;
+    }
+}
+
+static int hero_pick_slot(void) {
+    hero_init_pool_once();
+    for (int s = 0; s < g_hero_slot_cap; s++) {
+        if (!g_hero_slot_id[s][0] && s != g_hero_active_slot && s != g_hero_prev_slot) {
+            return s;
+        }
+    }
+    int best = -1;
+    uint32_t oldest = 0xFFFFFFFFu;
+    for (int s = 0; s < g_hero_slot_cap; s++) {
+        if (s == g_hero_active_slot || s == g_hero_prev_slot) continue;
+        if (best < 0 || g_hero_slot_tick[s] < oldest) {
+            oldest = g_hero_slot_tick[s];
+            best = s;
+        }
+    }
+    return (best >= 0) ? best : 0;
+}
+
+static bool hero_ensure_slot_mem(int s) {
+    hero_init_pool_once();
+    return (s >= 0 && s < g_hero_slot_cap && g_hero_slots[s] != NULL);
+}
+
 static void *art_loader_thread(void *arg) {
     (void)arg;
     char fail_id[32] = "";
@@ -2575,27 +3105,54 @@ static void *art_loader_thread(void *arg) {
                 char target_id[32];
                 strncpy(target_id, sel->id, sizeof(target_id) - 1);
                 target_id[sizeof(target_id) - 1] = '\0';
-                int next_slot = (g_hero_active_slot == 0) ? 1 : 0;
-                if (np_load_hero_bg_into(sel, g_hero_slots[next_slot], NP_SCREEN_W, NP_HERO_H)) {
-                    strncpy(g_hero_slot_id[next_slot], target_id, sizeof(g_hero_slot_id[next_slot]) - 1);
-                    g_hero_slot_id[next_slot][sizeof(g_hero_slot_id[next_slot]) - 1] = '\0';
-                    __sync_synchronize();
-                    /* Only switch active slot if user is still on this game (prevents stale bg flash) */
-                    NpGame *cur = active_game();
-                    if (cur && strcmp(cur->id, target_id) == 0) {
-                        g_hero_active_slot = next_slot;
-                        strncpy(g_hero_loaded_id, target_id, sizeof(g_hero_loaded_id) - 1);
-                        g_hero_loaded_id[sizeof(g_hero_loaded_id) - 1] = '\0';
+
+                /* Instant 0ms reuse if this game's hero is already cached in one of the 16 RAM slots! */
+                int cached_slot = -1;
+                for (int s = 0; s < NP_HERO_SLOTS; s++) {
+                    if (g_hero_slots[s] && g_hero_slot_id[s][0] && strcmp(g_hero_slot_id[s], target_id) == 0) {
+                        cached_slot = s;
+                        break;
                     }
-                    fail_id[0] = '\0';
-                    fail_cooldown = 0;
-                } else {
-                    /* Retry after brief cooldown instead of permanently locking out this game's hero bg */
-                    strncpy(fail_id, target_id, sizeof(fail_id) - 1);
-                    fail_id[sizeof(fail_id) - 1] = '\0';
-                    fail_cooldown = 60; /* ~1.8s */
                 }
-                did_work = true;
+                if (cached_slot >= 0) {
+                    g_hero_slot_tick[cached_slot] = ++g_hero_lru_clock;
+                    if (cached_slot != g_hero_active_slot) {
+                        g_hero_prev_slot = g_hero_active_slot;
+                        g_hero_active_slot = cached_slot;
+                        __sync_synchronize();
+                        g_hero_seq++;
+                    }
+                    strncpy(g_hero_loaded_id, target_id, sizeof(g_hero_loaded_id) - 1);
+                    g_hero_loaded_id[sizeof(g_hero_loaded_id) - 1] = '\0';
+                    did_work = true;
+                } else {
+                    int next_slot = hero_pick_slot();
+                    if (hero_ensure_slot_mem(next_slot) &&
+                        np_load_hero_bg_into(sel, g_hero_slots[next_slot], NP_SCREEN_W, NP_HERO_H)) {
+                        /* Pre-bake Discover vignettes once on background thread -> 0ms render cost! */
+                        np_gfx_bake_hero_vignette(g_hero_slots[next_slot], NP_HERO_H);
+                        strncpy(g_hero_slot_id[next_slot], target_id, sizeof(g_hero_slot_id[next_slot]) - 1);
+                        g_hero_slot_id[next_slot][sizeof(g_hero_slot_id[next_slot]) - 1] = '\0';
+                        g_hero_slot_tick[next_slot] = ++g_hero_lru_clock;
+                        __sync_synchronize();
+                        NpGame *cur = active_game();
+                        if (cur && strcmp(cur->id, target_id) == 0) {
+                            g_hero_prev_slot = g_hero_active_slot;
+                            g_hero_active_slot = next_slot;
+                            __sync_synchronize();
+                            g_hero_seq++;
+                            strncpy(g_hero_loaded_id, target_id, sizeof(g_hero_loaded_id) - 1);
+                            g_hero_loaded_id[sizeof(g_hero_loaded_id) - 1] = '\0';
+                        }
+                        fail_id[0] = '\0';
+                        fail_cooldown = 0;
+                    } else {
+                        strncpy(fail_id, target_id, sizeof(fail_id) - 1);
+                        fail_id[sizeof(fail_id) - 1] = '\0';
+                        fail_cooldown = 60;
+                    }
+                    did_work = true;
+                }
             }
         }
         if (fail_cooldown > 0) fail_cooldown--;
@@ -2617,7 +3174,38 @@ static void *art_loader_thread(void *arg) {
                 }
             }
         }
-        if (!did_work) usleep(30000);
+        /* Pre-warm ALL remaining catalog hero backgrounds into RAM slots so scrolling is 0ms stutter-free! */
+        if (!did_work && g_app.game_count > 0) {
+            static bool prewarm_tried[NP_HERO_SLOTS];
+            int limit = g_app.game_count < NP_HERO_SLOTS ? g_app.game_count : NP_HERO_SLOTS;
+            for (int i = 0; i < limit; i++) {
+                if (prewarm_tried[i]) continue;
+                NpGame *gg = &g_app.games[i];
+                if (!gg->id[0] || !gg->bg_url[0]) { prewarm_tried[i] = true; continue; }
+                bool cached = false;
+                for (int s = 0; s < NP_HERO_SLOTS; s++) {
+                    if (g_hero_slots[s] && g_hero_slot_id[s][0] && strcmp(g_hero_slot_id[s], gg->id) == 0) {
+                        cached = true;
+                        break;
+                    }
+                }
+                if (cached) { prewarm_tried[i] = true; continue; }
+                prewarm_tried[i] = true;
+                int slot = hero_pick_slot();
+                if (hero_ensure_slot_mem(slot) &&
+                    np_load_hero_bg_into(gg, g_hero_slots[slot], NP_SCREEN_W, NP_HERO_H)) {
+                    np_gfx_bake_hero_vignette(g_hero_slots[slot], NP_HERO_H);
+                    strncpy(g_hero_slot_id[slot], gg->id, sizeof(g_hero_slot_id[slot]) - 1);
+                    g_hero_slot_id[slot][sizeof(g_hero_slot_id[slot]) - 1] = '\0';
+                    g_hero_slot_tick[slot] = ++g_hero_lru_clock;
+                    __sync_synchronize();
+                }
+                usleep(12000); /* yield nicely so 60 FPS UI stays silky smooth */
+                did_work = true;
+                break;
+            }
+        }
+        if (!did_work) usleep(8000);
     }
     return NULL;
 }
@@ -2629,27 +3217,14 @@ static void render_info_modal(const NpGame *g) {
     const NpLangManage *M = cur_lang_mg();
     const NpLangV6 *V = cur_lang_v6();
 
-    const char *act_lbl = L->btn_install;
-    if (g->coming_soon) act_lbl = V->lbl_coming_soon;
-    else if (g->installed) act_lbl = (g->update_available && g->patch_url[0]) ? E->btn_update_now : E->btn_launch_game;
-    int bw1 = np_gfx_measure_ps_btn("X", act_lbl) + 36;
-    if (bw1 < 175) bw1 = 175;
     const char *fav_lbl = g->favorite ? V->btn_fav_rem : V->btn_fav_add;
-    int bwf = np_gfx_measure_ps_btn("SQR", fav_lbl) + 34;
-    if (bwf < 155) bwf = 155;
-    int bw2 = np_gfx_measure_ps_btn("O", L->btn_back) + 34;
-    if (bw2 < 135) bw2 = 135;
-    int bw3 = g->installed ? (np_gfx_measure_ps_btn("TRI", M->btn_manage) + 34) : 0;
-    if (g->installed && bw3 < 175) bw3 = 175;
-    char mods_lbl[64] = {0};
-    int bwm = 0;
-    if (g->mod_count > 0) {
-        snprintf(mods_lbl, sizeof(mods_lbl), "%s", V->btn_mods);
-        bwm = np_gfx_measure_ps_btn("R1", mods_lbl) + 34;
-        if (bwm < 145) bwm = 145;
-    }
-    int gap = 14, bh = 60;
-    int total_bw = bw1 + gap + bwf + (bwm ? gap + bwm : 0) + (g->installed ? gap + bw3 : 0) + gap + bw2;
+    int bwf = np_gfx_measure_ps_btn("SQR", fav_lbl) + 44;
+    if (bwf < 185) bwf = 185;
+    int bw2 = np_gfx_measure_ps_btn("O", L->btn_back) + 44;
+    if (bw2 < 165) bw2 = 165;
+    (void)M;
+    int gap = 22, bh = 60;
+    int total_bw = bwf + gap + bw2;
 
     np_gfx_rect(0, 0, NP_SCREEN_W, NP_SCREEN_H, np_rgba(4, 8, 18, 185));
     int mw = 980, mh = 540;
@@ -2733,13 +3308,8 @@ static void render_info_modal(const NpGame *g) {
         }
     }
 
-    int bx1 = mx + (mw - total_bw) / 2;
+    int next_bx = mx + (mw - total_bw) / 2;
     int by = my + mh - 84;
-    draw_crystal_active(bx1, by, bw1, bh, 30);
-    int cw1 = np_gfx_measure_ps_btn("X", act_lbl);
-    np_gfx_draw_ps_btn(bx1 + (bw1 - cw1) / 2, by + 12, "X", act_lbl);
-
-    int next_bx = bx1 + bw1 + gap;
     draw_glass_panel(next_bx, by, bwf, bh, 30,
                      g->favorite ? np_rgba(195, 138, 25, 185) : np_rgba(255, 255, 255, 28),
                      g->favorite ? np_rgba(115, 74, 12, 205) : np_rgba(18, 28, 48, 165),
@@ -2747,24 +3317,6 @@ static void render_info_modal(const NpGame *g) {
     int cwf = np_gfx_measure_ps_btn("SQR", fav_lbl);
     np_gfx_draw_ps_btn(next_bx + (bwf - cwf) / 2, by + 12, "SQR", fav_lbl);
     next_bx += bwf + gap;
-
-    if (bwm > 0) {
-        draw_glass_panel(next_bx, by, bwm, bh, 30,
-                         np_rgba(128, 62, 210, 185), np_rgba(68, 28, 145, 210),
-                         np_rgba(215, 185, 255, 175), true);
-        int cwm = np_gfx_measure_ps_btn("R1", mods_lbl);
-        np_gfx_draw_ps_btn(next_bx + (bwm - cwm) / 2, by + 12, "R1", mods_lbl);
-        next_bx += bwm + gap;
-    }
-
-    if (g->installed) {
-        draw_glass_panel(next_bx, by, bw3, bh, 30,
-                         np_rgba(120, 32, 48, 165), np_rgba(62, 14, 24, 195),
-                         np_rgba(255, 145, 160, 145), true);
-        int cw3 = np_gfx_measure_ps_btn("TRI", M->btn_manage);
-        np_gfx_draw_ps_btn(next_bx + (bw3 - cw3) / 2, by + 12, "TRI", M->btn_manage);
-        next_bx += bw3 + gap;
-    }
 
     draw_glass_panel(next_bx, by, bw2, bh, 30,
                      np_rgba(255, 255, 255, 26), np_rgba(18, 28, 48, 160),
@@ -2823,7 +3375,8 @@ static void render_mods_modal(const NpGame *g) {
             np_text_draw(rx + 11, ry + 17, L->installed_badge, 13, true, np_rgba(255, 255, 255, 255));
             rx -= 10;
         }
-        const char *flbl = (strcasecmp(m->format, "pkg") == 0) ? "PKG" : "ZIP";
+        const char *flbl = (strcasecmp(m->format, "pkg") == 0) ? "PKG" :
+                           (strcasecmp(m->format, "npak") == 0) ? "PACK" : "ZIP";
         int fw = np_text_measure(flbl, 13, true) + 20;
         rx -= fw;
         draw_glass_panel(rx, ry + 12, fw, 26, 13,
@@ -2832,15 +3385,63 @@ static void render_mods_modal(const NpGame *g) {
         np_text_draw(rx + 10, ry + 17, flbl, 13, true, np_rgba(255, 255, 255, 255));
     }
 
-    if (g_app.mod_status[0]) {
+    NpModProgress mp;
+    np_get_mod_progress(&mp);
+    if (g_app.mod_busy && (mp.phase == 1 || mp.phase == 2 || mp.phase == 3)) {
+        char pline[160];
+        int bx = mx + 64, bw = mw - 128, by = my + mh - 98, bh = 14;
+        np_gfx_round_rect(bx, by, bw, bh, 7, np_rgba(18, 28, 56, 220));
+        if (mp.phase == 1 || mp.phase == 3) {
+            const char *verb = (mp.phase == 3) ? "Downloading & Extracting" : "Downloading";
+            double dl_mb = (double)mp.downloaded / (1024.0 * 1024.0);
+            double spd_mb = (double)mp.speed_kbps / 1024.0;
+            float frac = 0.0f;
+            if (mp.total > 0) {
+                double tot_mb = (double)mp.total / (1024.0 * 1024.0);
+                frac = (float)((double)mp.downloaded / (double)mp.total);
+                if (frac > 1.0f) frac = 1.0f;
+                int pct = (int)(frac * 100.0f + 0.5f);
+                snprintf(pline, sizeof(pline), "%s: %.0f / %.0f MB (%d%%)  •  %.1f MB/s",
+                         verb, dl_mb, tot_mb, pct, spd_mb);
+            } else {
+                snprintf(pline, sizeof(pline), "%s: %.0f MB  •  %.1f MB/s", verb, dl_mb, spd_mb);
+                frac = 0.25f + 0.2f * sinf(g_app.pulse_t * 3.0f);
+            }
+            int fw2 = (int)(bw * frac);
+            if (fw2 < 14 && mp.downloaded > 0) fw2 = 14;
+            if (fw2 > 0) {
+                np_gfx_round_rect_vgrad(bx, by, fw2, bh, 7,
+                                        mp.phase == 3 ? np_rgba(70, 245, 195, 255) : np_rgba(90, 215, 255, 255),
+                                        mp.phase == 3 ? np_rgba(20, 175, 235, 255) : np_rgba(25, 130, 255, 255));
+            }
+        } else {
+            if (mp.downloaded > 0) {
+                double ext_gb = (double)mp.downloaded / (1024.0 * 1024.0 * 1024.0);
+                snprintf(pline, sizeof(pline), "Extracting to PS5 storage: %.2f GB unpacked (%llu files)...",
+                         ext_gb, (unsigned long long)mp.total);
+            } else {
+                snprintf(pline, sizeof(pline), "Extracting add-on to PS5 storage... Please wait");
+            }
+            int sw2 = bw / 3;
+            float p = fmodf(g_app.pulse_t * 0.65f, 1.0f);
+            int sx = bx + (int)((bw - sw2) * p);
+            np_gfx_round_rect_vgrad(sx, by, sw2, bh, 7,
+                                    np_rgba(70, 245, 180, 255), np_rgba(20, 185, 125, 255));
+        }
+        int sw = np_text_measure(pline, 17, true);
+        np_text_draw(mx + (mw - sw) / 2, by - 28, pline, 17, true, np_rgba(165, 232, 255, 255));
+    } else if (g_app.mod_status[0]) {
         int sw = np_text_measure(g_app.mod_status, 18, true);
         np_text_draw(mx + (mw - sw) / 2, my + mh - 114, g_app.mod_status, 18, true, np_rgba(145, 225, 255, 255));
     }
 
     int fx = mx + 52, fy = my + mh - 62;
-    np_gfx_draw_ps_btn(fx, fy, "X", V->btn_install_mod);
-    fx += np_gfx_measure_ps_btn("X", V->btn_install_mod) + 28;
-    if (g_app.mod_sel >= 0 && g_app.mod_sel < g->mod_count && g->mods[g_app.mod_sel].installed) {
+    bool sel_mod_inst = (g_app.mod_sel >= 0 && g_app.mod_sel < g->mod_count && g->mods[g_app.mod_sel].installed);
+    if (!g_app.mod_busy && !sel_mod_inst) {
+        np_gfx_draw_ps_btn(fx, fy, "X", V->btn_install_mod);
+        fx += np_gfx_measure_ps_btn("X", V->btn_install_mod) + 28;
+    }
+    if (!g_app.mod_busy && sel_mod_inst) {
         np_gfx_draw_ps_btn(fx, fy, "TRI", V->btn_remove_mod);
         fx += np_gfx_measure_ps_btn("TRI", V->btn_remove_mod) + 28;
     }
@@ -2990,27 +3591,18 @@ static void render_diag_modal(void) {
         np_text_draw(mx + (mw - sw) / 2, my + 438, g_app.log_status, 18, true, col);
     }
 
-    int bw1 = np_gfx_measure_ps_btn("X", E->btn_retest) + 44;
-    if (bw1 < 185) bw1 = 185;
-    const char *slbl = g_app.log_sending ? V->btn_sending : V->btn_send_dl_log;
-    int bw3 = np_gfx_measure_ps_btn("TRI", slbl) + 44;
-    if (bw3 < 220) bw3 = 220;
-    int bw2 = np_gfx_measure_ps_btn("O", L->btn_close) + 44;
-    if (bw2 < 170) bw2 = 170;
-    int gap = 20, bh = 58;
-    int bx1 = mx + (mw - (bw1 + gap + bw3 + gap + bw2)) / 2;
-    int bx3 = bx1 + bw1 + gap;
-    int bx2 = bx3 + bw3 + gap;
+    (void)V;
+    int bw1 = np_gfx_measure_ps_btn("X", E->btn_retest) + 48;
+    if (bw1 < 195) bw1 = 195;
+    int bw2 = np_gfx_measure_ps_btn("O", L->btn_close) + 48;
+    if (bw2 < 185) bw2 = 185;
+    int gap = 24, bh = 58;
+    int bx1 = mx + (mw - (bw1 + gap + bw2)) / 2;
+    int bx2 = bx1 + bw1 + gap;
     int by = my + mh - 80;
     draw_crystal_active(bx1, by, bw1, bh, 29);
     int cw1 = np_gfx_measure_ps_btn("X", E->btn_retest);
     np_gfx_draw_ps_btn(bx1 + (bw1 - cw1) / 2, by + 11, "X", E->btn_retest);
-
-    draw_glass_panel(bx3, by, bw3, bh, 29,
-                     np_rgba(32, 92, 168, 175), np_rgba(16, 48, 102, 205),
-                     np_rgba(145, 215, 255, 165), true);
-    int cw3 = np_gfx_measure_ps_btn("TRI", slbl);
-    np_gfx_draw_ps_btn(bx3 + (bw3 - cw3) / 2, by + 11, "TRI", slbl);
 
     draw_glass_panel(bx2, by, bw2, bh, 29,
                      np_rgba(255, 255, 255, 26), np_rgba(18, 28, 48, 160),
@@ -3191,14 +3783,42 @@ int main(void) {
     memset(&g_app, 0, sizeof(g_app));
     strcpy(g_app.store_name, "NextPort Store");
     g_app.bgm_volume = 100;
+    g_app.dualsense_haptics = true;
     g_app.delete_pkg_after = true;
 
     if (!np_gfx_init()) return 1;
     (void)np_pad_init();
-    (void)np_audio_start("/app0/assets/bgm.pcm");
 
     (void)np_img_load_file("/app0/assets/bg.jpg", &g_app.default_bg, 960, 540);
     (void)np_img_load_file("/app0/assets/logo.png", &g_app.logo, 128, 128);
+    if (!np_img_load_file("/app0/assets/icons/badge_ps5.png", &g_ps5_badge, 0, 0)) {
+        (void)np_img_load_mem(k_badge_ps5_png, sizeof(k_badge_ps5_png), &g_ps5_badge, 0, 0);
+    }
+    /* Pre-decode embedded native 1920x1080 youss17x signature wallpaper (3x 1920x360 strips -> 1:1 pixel sharp!) */
+    {
+        g_tabs_bg_onion = (uint32_t *)np_gfx_alloc_onion((size_t)NP_SCREEN_W * (size_t)NP_SCREEN_H * sizeof(uint32_t));
+        if (g_tabs_bg_onion) {
+            const uint8_t *s_ptrs[3] = { k_np_tabs_bg_0_jpg, k_np_tabs_bg_1_jpg, k_np_tabs_bg_2_jpg };
+            const size_t   s_lens[3] = { k_np_tabs_bg_0_len, k_np_tabs_bg_1_len, k_np_tabs_bg_2_len };
+            bool all_ok = true;
+            for (int si = 0; si < 3; si++) {
+                NpImage strip;
+                memset(&strip, 0, sizeof(strip));
+                if (np_img_load_mem(s_ptrs[si], s_lens[si], &strip, NP_SCREEN_W, 360) && strip.pixels &&
+                    strip.w == NP_SCREEN_W && strip.h == 360) {
+                    memcpy(g_tabs_bg_onion + (size_t)(si * 360) * (size_t)NP_SCREEN_W,
+                           strip.pixels,
+                           (size_t)NP_SCREEN_W * 360u * sizeof(uint32_t));
+                    np_img_free(&strip);
+                } else {
+                    np_img_free(&strip);
+                    all_ok = false;
+                    break;
+                }
+            }
+            if (!all_ok) g_tabs_bg_onion = NULL;
+        }
+    }
 
     np_gfx_begin_frame();
     render_ps5_base(NULL);
@@ -3210,7 +3830,6 @@ int main(void) {
     np_get_ps5_fw(g_app.ps5_fw, sizeof(g_app.ps5_fw));
     (void)np_net_init();
     np_load_config(&g_app);
-    np_audio_set_volume(g_app.bgm_volume);
     (void)np_check_mandatory_update(&g_app);
     if (!g_app.force_update_required) {
         (void)np_fetch_catalog(&g_app);
@@ -3219,6 +3838,11 @@ int main(void) {
     rebuild_filter();
     refresh_storage_and_pkgs();
     update_page_lightbar();
+
+    /* Start BGM with gentle 5-second fade-in right as the store interface appears */
+    np_audio_set_volume(g_app.bgm_volume);
+    np_audio_set_padspk_bgm(g_app.dualsense_haptics);
+    (void)np_audio_start("/app0/assets/bgm.pcm");
 
     pthread_t art_th;
     if (pthread_create(&art_th, NULL, art_loader_thread, NULL) == 0) {
@@ -3236,7 +3860,63 @@ int main(void) {
         g_app.pulse_t += 1.0f / 60.0f;
         np_pad_poll(&pad);
         np_pad_update_rumble();
+        {
+            float h_bass = 0.0f, h_high = 0.0f;
+            np_audio_get_haptics(&h_bass, &h_high);
+            np_pad_set_music_haptics(h_bass, h_high, (g_app.bgm_volume > 0 && g_app.dualsense_haptics) ? 8 : 0);
+        }
         handle_input(&pad);
+
+        /* Auto-unlock any scheduled Coming Soon game the exact second its countdown reaches 00:00:00! */
+        {
+            static int64_t s_last_unlock_chk = 0;
+            int64_t now_ts = (int64_t)time(NULL);
+            if (now_ts != s_last_unlock_chk) {
+                s_last_unlock_chk = now_ts;
+                for (int i = 0; i < g_app.game_count; i++) {
+                    NpGame *gg = &g_app.games[i];
+                    if (gg->coming_soon && gg->release_ts > 0 && now_ts >= gg->release_ts && gg->pkg_url[0]) {
+                        gg->coming_soon = false;
+                        ui_feedback_install();
+                        bool is_ar = (strcmp(np_lang_get(g_app.language, g_ps5_sys_lang)->code, "AR") == 0);
+                        char umsg[160];
+                        if (is_ar) snprintf(umsg, sizeof(umsg), "%s — متاحة للتثبيت الآن!", gg->title);
+                        else snprintf(umsg, sizeof(umsg), "%s — Now Available to Install!", gg->title);
+                        show_toast(umsg, false);
+                        np_ps5_notify("%s", umsg);
+                    }
+                }
+            }
+        }
+
+        /* Hold Circle (O) for ~1.1s on main screens to exit cleanly with animated ring feedback */
+        bool can_exit_hold = (g_app.modal == NP_MODAL_NONE &&
+                              !g_app.force_update_required &&
+                              !g_app.update_popup_open &&
+                              !(g_app.page == NP_PAGE_BROWSE && g_app.search_query[0]) &&
+                              !(g_app.page == NP_PAGE_DOWNLOADS && g_app.dl.status == NP_DL_RUNNING));
+        if (can_exit_hold && (pad.buttons & NP_BTN_CIRCLE)) {
+            float prev_h = g_exit_hold;
+            g_exit_hold += (1.0f / 66.0f); /* ~1.1 seconds at 60 FPS */
+            if ((prev_h < 0.05f && g_exit_hold >= 0.05f) ||
+                (prev_h < 0.40f && g_exit_hold >= 0.40f) ||
+                (prev_h < 0.75f && g_exit_hold >= 0.75f)) {
+                np_pad_rumble_tick(16, 8, 2);
+            }
+            if (g_exit_hold >= 1.0f) {
+                g_exit_hold = 1.0f;
+                np_audio_play_sfx(NP_SFX_BACK);
+                np_pad_set_music_haptics(0.0f, 0.0f, 0);
+                np_audio_set_muted(true);
+                usleep(120000);
+                /* Official PS5 SystemService clean exit (zero CE-108255-1 crash screen!) */
+                (void)sceSystemServiceLoadExec("exit", NULL);
+                for (;;) usleep(100000);
+            }
+        } else if (g_exit_hold > 0.0f) {
+            g_exit_hold -= 0.08f;
+            if (g_exit_hold < 0.0f) g_exit_hold = 0.0f;
+        }
 
         if (g_app.modal == NP_MODAL_DOWNLOADING && g_app.dl.status == NP_DL_RUNNING) {
             uint8_t b = (uint8_t)(160 + 95 * sinf(g_app.pulse_t * 5.0f));
@@ -3246,7 +3926,7 @@ int main(void) {
         NpGame *sel = active_game();
 
         np_gfx_begin_frame();
-        render_ps5_base(sel);
+        render_ps5_base(g_app.page == NP_PAGE_DISCOVER ? sel : NULL);
         render_ps5_topbar();
 
         switch (g_app.page) {

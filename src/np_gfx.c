@@ -455,6 +455,382 @@ void np_gfx_round_rect_outline(int x, int y, int w, int h, int radius, int thick
     }
 }
 
+void np_gfx_round_rect_progress(int x, int y, int w, int h, int radius, int thickness,
+                                float progress, float pulse_t, uint32_t col_start, uint32_t col_end) {
+    if (thickness <= 0 || w <= 0 || h <= 0) return;
+    if (radius * 2 > w) radius = w / 2;
+    if (radius * 2 > h) radius = h / 2;
+
+    bool indeterminate = (progress < 0.0f);
+    if (!indeterminate) {
+        if (progress < 0.0f) progress = 0.0f;
+        if (progress > 1.0f) progress = 1.0f;
+    }
+
+    float cx = (float)x + (float)w * 0.5f;
+    float cy = (float)y + (float)h * 0.5f;
+    float bx = (float)w * 0.5f;
+    float by = (float)h * 0.5f;
+    float rf = (float)radius;
+    float tf = (float)thickness;
+    const float glow_pad = 5.0f;
+    const float inv_2pi = 0.15915494f; /* 1 / (2 * PI) */
+
+    int x0 = x - 6; if (x0 < 0) x0 = 0;
+    int y0 = y - 6; if (y0 < 0) y0 = 0;
+    int x1 = x + w + 6; if (x1 > NP_SCREEN_W) x1 = NP_SCREEN_W;
+    int y1 = y + h + 6; if (y1 > NP_SCREEN_H) y1 = NP_SCREEN_H;
+
+    int in_x0 = x + radius + thickness + 4;
+    int in_x1 = x + w - radius - thickness - 4;
+    int in_y0 = y + thickness + 6;
+    int in_y1 = y + h - thickness - 6;
+
+    int sr = col_start & 0xFF, sg = (col_start >> 8) & 0xFF, sb = (col_start >> 16) & 0xFF;
+    int er = col_end & 0xFF,   eg = (col_end >> 8) & 0xFF,   eb = (col_end >> 16) & 0xFF;
+
+    /* For 0% / indeterminate installing phase, sweep a luminous 28% comet clockwise */
+    float spin_head = fmodf(pulse_t * 0.55f, 1.0f);
+    if (spin_head < 0.0f) spin_head += 1.0f;
+
+    for (int yy = y0; yy < y1; yy++) {
+        float py = ((float)yy + 0.5f) - cy;
+        int skip_mid = (yy >= in_y0 && yy < in_y1 && in_x0 < in_x1);
+        uint32_t *row = &g_backbuf[yy * NP_SCREEN_W];
+        for (int xx = x0; xx < x1; xx++) {
+            if (skip_mid && xx >= in_x0 && xx < in_x1) {
+                xx = in_x1 - 1;
+                continue;
+            }
+            float px = ((float)xx + 0.5f) - cx;
+            float d  = iq_sd_rounded_box(px, py, bx, by, rf);
+
+            /* Outside glow band or deep inside icon -> skip */
+            if (d > glow_pad || d < -(tf + 3.0f)) continue;
+
+            /* Core stroke coverage [0..1] */
+            float cov_out = 0.5f - d;
+            if (cov_out < 0.0f) cov_out = 0.0f;
+            if (cov_out > 1.0f) cov_out = 1.0f;
+            float cov_in = 0.5f + (d + tf);
+            if (cov_in < 0.0f) cov_in = 0.0f;
+            if (cov_in > 1.0f) cov_in = 1.0f;
+            float core = cov_out * cov_in;
+
+            /* Soft outer + inner neon bloom */
+            float dist_band = (d > 0.0f) ? d : ((d < -tf) ? (-tf - d) : 0.0f);
+            float bloom = 1.0f - (dist_band / glow_pad);
+            if (bloom < 0.0f) bloom = 0.0f;
+            bloom = bloom * bloom;
+
+            /* Clockwise angle starting from 12 o'clock (top-center) in [0..1) */
+            float ang = atan2f(px, -py);
+            if (ang < 0.0f) ang += 6.2831853f;
+            float frac = ang * inv_2pi;
+
+            bool active = false;
+            float head_boost = 0.0f;
+            float grad_t = frac;
+
+            if (indeterminate) {
+                float back = spin_head - frac;
+                if (back < 0.0f) back += 1.0f;
+                if (back <= 0.30f) {
+                    active = true;
+                    grad_t = 1.0f - (back / 0.30f);
+                    if (back < 0.06f) head_boost = 1.0f - (back / 0.06f);
+                }
+            } else {
+                if (frac <= progress) {
+                    active = true;
+                    grad_t = (progress > 0.001f) ? (frac / progress) : 1.0f;
+                    float dist_head = progress - frac;
+                    if (dist_head < 0.055f && progress < 0.995f) {
+                        head_boost = 1.0f - (dist_head / 0.055f);
+                    }
+                }
+            }
+
+            if (active) {
+                float wave = 0.88f + 0.12f * sinf(pulse_t * 5.0f - frac * 12.566f);
+                float r = (float)sr + (float)(er - sr) * grad_t + head_boost * 145.0f;
+                float g = (float)sg + (float)(eg - sg) * grad_t + head_boost * 115.0f;
+                float b = (float)sb + (float)(eb - sb) * grad_t + head_boost * 45.0f;
+                if (r > 255.0f) r = 255.0f;
+                if (g > 255.0f) g = 255.0f;
+                if (b > 255.0f) b = 255.0f;
+
+                float alpha_f = (core * 245.0f + bloom * (105.0f + head_boost * 95.0f)) * wave;
+                if (alpha_f > 255.0f) alpha_f = 255.0f;
+                uint32_t aa = (uint32_t)(alpha_f + 0.5f);
+                if (aa > 0) {
+                    row[xx] = blend_pixel(row[xx], np_rgba((uint8_t)r, (uint8_t)g, (uint8_t)b, (uint8_t)aa));
+                }
+            } else if (core > 0.01f) {
+                /* Subtle dark-blue perimeter track ahead of the progress arc */
+                uint32_t aa = (uint32_t)(core * 72.0f + 0.5f);
+                if (aa > 0) {
+                    row[xx] = blend_pixel(row[xx], np_rgba(38, 125, 225, (uint8_t)aa));
+                }
+            }
+        }
+    }
+}
+
+void np_gfx_round_rect_sheen(int x, int y, int w, int h, int radius, float sweep_pos, uint8_t max_alpha) {
+    if (w <= 0 || h <= 0 || max_alpha == 0) return;
+    if (sweep_pos < -0.55f || sweep_pos > 2.55f) return;
+    if (radius * 2 > w) radius = w / 2;
+    if (radius * 2 > h) radius = h / 2;
+
+    float cx = (float)x + (float)w * 0.5f;
+    float cy = (float)y + (float)h * 0.5f;
+    float bx = (float)w * 0.5f;
+    float by = (float)h * 0.5f;
+    float rf = (float)radius;
+    float inv_w = 1.0f / (float)w;
+    float inv_h = 1.0f / (float)h;
+    /* True 45-degree PS5 diagonal Shine/Sheen veil (top-left -> bottom-right, wide velvety soft falloff) */
+    const float band_half = 0.62f;
+
+    int x0 = x < 0 ? 0 : x;
+    int y0 = y < 0 ? 0 : y;
+    int x1 = x + w > NP_SCREEN_W ? NP_SCREEN_W : x + w;
+    int y1 = y + h > NP_SCREEN_H ? NP_SCREEN_H : y + h;
+
+    int c_y0 = y + radius;
+    int c_y1 = y + h - radius;
+    int c_x0 = x + radius;
+    int c_x1 = x + w - radius;
+
+    for (int yy = y0; yy < y1; yy++) {
+        float ny = (float)(yy - y) * inv_h;
+        float py = ((float)yy + 0.5f) - cy;
+        bool in_corner_y = (yy < c_y0 || yy >= c_y1);
+
+        /* u = nx + ny => nx = sweep_pos - ny */
+        float center_nx = sweep_pos - ny;
+        int sx0 = x + (int)((center_nx - band_half) * (float)w) - 2;
+        int sx1 = x + (int)((center_nx + band_half) * (float)w) + 2;
+        if (sx0 < x0) sx0 = x0;
+        if (sx1 > x1) sx1 = x1;
+        if (sx0 >= sx1) continue;
+
+        uint32_t *row = &g_backbuf[yy * NP_SCREEN_W];
+        for (int xx = sx0; xx < sx1; xx++) {
+            float nx = (float)(xx - x) * inv_w;
+            float dist = fabsf((nx + ny) - sweep_pos);
+            if (dist >= band_half) continue;
+
+            float cov = 1.0f;
+            if (in_corner_y && (xx < c_x0 || xx >= c_x1)) {
+                float px = ((float)xx + 0.5f) - cx;
+                float d  = iq_sd_rounded_box(px, py, bx, by, rf);
+                cov = 0.5f - d;
+                if (cov <= 0.0f) continue;
+                if (cov > 1.0f) cov = 1.0f;
+            }
+
+            /* Smooth velvety PS5 glass light veil (wide soft falloff, zero harsh stripe edges) */
+            float t = 1.0f - (dist / band_half);
+            float smooth = t * t * (3.0f - 2.0f * t);
+            float intensity = smooth * smooth;
+            uint32_t aa = (uint32_t)((float)max_alpha * intensity * cov + 0.5f);
+            if (aa > 255) aa = 255;
+            if (aa > 0) {
+                row[xx] = blend_pixel(row[xx], np_rgba(248, 252, 255, (uint8_t)aa));
+            }
+        }
+    }
+}
+
+void np_gfx_round_rect_glow_border(int x, int y, int w, int h, int radius, int thickness,
+                                   float phase, uint32_t col_dim, uint32_t col_bright,
+                                   uint32_t col_glow, float intensity) {
+    if (thickness <= 0 || w <= 0 || h <= 0 || intensity <= 0.005f) return;
+    if (radius * 2 > w) radius = w / 2;
+    if (radius * 2 > h) radius = h / 2;
+    if (intensity > 1.0f) intensity = 1.0f;
+
+    float cx = (float)x + (float)w * 0.5f;
+    float cy = (float)y + (float)h * 0.5f;
+    float bx = (float)w * 0.5f;
+    float by = (float)h * 0.5f;
+    float rf = (float)radius;
+    float tf = (float)thickness;
+    const float glow_pad = 8.0f;
+
+    int x0 = x - 9; if (x0 < 0) x0 = 0;
+    int y0 = y - 9; if (y0 < 0) y0 = 0;
+    int x1 = x + w + 9; if (x1 > NP_SCREEN_W) x1 = NP_SCREEN_W;
+    int y1 = y + h + 9; if (y1 > NP_SCREEN_H) y1 = NP_SCREEN_H;
+
+    int in_x0 = x + radius + thickness + 9;
+    int in_x1 = x + w - radius - thickness - 9;
+    int in_y0 = y + thickness + 9;
+    int in_y1 = y + h - thickness - 9;
+
+    int dr = col_dim & 0xFF,    dg = (col_dim >> 8) & 0xFF,    db = (col_dim >> 16) & 0xFF,    da = (col_dim >> 24) & 0xFF;
+    int br = col_bright & 0xFF, bg = (col_bright >> 8) & 0xFF, bb = (col_bright >> 16) & 0xFF, ba = (col_bright >> 24) & 0xFF;
+    int gr = col_glow & 0xFF,   gg = (col_glow >> 8) & 0xFF,   gb = (col_glow >> 16) & 0xFF,   ga = (col_glow >> 24) & 0xFF;
+
+    /* Precompute orbiting light direction ONCE (zero per-pixel atan2f/cosf -> 15x faster, locked 60 FPS!) */
+    float inv_r = 1.0f / (bx > by ? bx : by);
+    float lx = sinf(phase) * inv_r;
+    float ly = -cosf(phase) * inv_r;
+
+    for (int yy = y0; yy < y1; yy++) {
+        float py = ((float)yy + 0.5f) - cy;
+        float py_ly = py * ly;
+        int skip_mid = (yy >= in_y0 && yy < in_y1 && in_x0 < in_x1);
+        uint32_t *row = &g_backbuf[yy * NP_SCREEN_W];
+        for (int xx = x0; xx < x1; xx++) {
+            if (skip_mid && xx >= in_x0 && xx < in_x1) {
+                xx = in_x1 - 1;
+                continue;
+            }
+            float px = ((float)xx + 0.5f) - cx;
+            float d  = iq_sd_rounded_box(px, py, bx, by, rf);
+            if (d > glow_pad || d < -(tf + glow_pad)) continue;
+
+            float cov_out = 0.5f - d;
+            if (cov_out < 0.0f) cov_out = 0.0f;
+            if (cov_out > 1.0f) cov_out = 1.0f;
+            float cov_in = 0.5f + (d + tf);
+            if (cov_in < 0.0f) cov_in = 0.0f;
+            if (cov_in > 1.0f) cov_in = 1.0f;
+            float core = cov_out * cov_in;
+
+            float dist_band = (d > 0.0f) ? d : ((d < -tf) ? (-tf - d) : 0.0f);
+            float bloom = 1.0f - (dist_band / glow_pad);
+            if (bloom < 0.0f) bloom = 0.0f;
+            bloom = bloom * bloom;
+
+            /* Fast dot-product sharp PS5 Home Screen orbiting specular highlight */
+            float dot = px * lx + py_ly;
+            if (dot > 1.0f) dot = 1.0f;
+            if (dot < -1.0f) dot = -1.0f;
+            float c1 = 0.5f + 0.5f * dot;
+            float c2 = 0.5f - 0.5f * dot;
+            float c1_2 = c1 * c1;
+            float c2_2 = c2 * c2;
+            /* Sharper specular lobe (c1^4 + subtle opposite c2^4) -> unmistakable orbiting PS5 light beam! */
+            float spec = (c1_2 * c1_2) + 0.35f * (c2_2 * c2_2);
+            if (spec > 1.0f) spec = 1.0f;
+
+            /* Tight crisp outer glow ONLY where the orbiting light passes (keeps the gap dark & clean!) */
+            if (bloom > 0.005f && ga > 0) {
+                float glow_a = (float)ga * bloom * (0.12f + 0.88f * spec) * intensity;
+                uint32_t gaa = (uint32_t)(glow_a + 0.5f);
+                if (gaa > 255) gaa = 255;
+                if (gaa > 0) {
+                    row[xx] = blend_pixel(row[xx], np_rgba((uint8_t)gr, (uint8_t)gg, (uint8_t)gb, (uint8_t)gaa));
+                }
+            }
+
+            /* Crisp orbiting specular core border */
+            if (core > 0.005f) {
+                float r = (float)dr + (float)(br - dr) * spec;
+                float g = (float)dg + (float)(bg - dg) * spec;
+                float b = (float)db + (float)(bb - db) * spec;
+                float a = ((float)da + (float)(ba - da) * spec) * core * intensity;
+                uint32_t aa = (uint32_t)(a + 0.5f);
+                if (aa > 255) aa = 255;
+                if (aa > 0) {
+                    row[xx] = blend_pixel(row[xx], np_rgba((uint8_t)r, (uint8_t)g, (uint8_t)b, (uint8_t)aa));
+                }
+            }
+        }
+    }
+}
+
+void np_gfx_round_rect_ps5_focus(int x, int y, int w, int h, int radius, int thickness,
+                                 float sweep_pos, float intensity) {
+    if (thickness <= 0 || w <= 0 || h <= 0 || intensity <= 0.005f) return;
+    if (radius * 2 > w) radius = w / 2;
+    if (radius * 2 > h) radius = h / 2;
+    if (intensity > 1.0f) intensity = 1.0f;
+
+    float cx = (float)x + (float)w * 0.5f;
+    float cy = (float)y + (float)h * 0.5f;
+    float bx = (float)w * 0.5f;
+    float by = (float)h * 0.5f;
+    float rf = (float)radius;
+    float tf = (float)thickness;
+    float inv_w = 1.0f / (float)w;
+    float inv_h = 1.0f / (float)h;
+    const float glow_pad = 5.5f;
+    const float band_half = 0.72f;
+
+    int x0 = x - 6; if (x0 < 0) x0 = 0;
+    int y0 = y - 6; if (y0 < 0) y0 = 0;
+    int x1 = x + w + 6; if (x1 > NP_SCREEN_W) x1 = NP_SCREEN_W;
+    int y1 = y + h + 6; if (y1 > NP_SCREEN_H) y1 = NP_SCREEN_H;
+
+    int in_x0 = x + radius + thickness + 6;
+    int in_x1 = x + w - radius - thickness - 6;
+    int in_y0 = y + thickness + 6;
+    int in_y1 = y + h - thickness - 6;
+
+    for (int yy = y0; yy < y1; yy++) {
+        float py = ((float)yy + 0.5f) - cy;
+        float ny = (float)(yy - y) * inv_h;
+        int skip_mid = (yy >= in_y0 && yy < in_y1 && in_x0 < in_x1);
+        uint32_t *row = &g_backbuf[yy * NP_SCREEN_W];
+        for (int xx = x0; xx < x1; xx++) {
+            if (skip_mid && xx >= in_x0 && xx < in_x1) {
+                xx = in_x1 - 1;
+                continue;
+            }
+            float px = ((float)xx + 0.5f) - cx;
+            float d  = iq_sd_rounded_box(px, py, bx, by, rf);
+            if (d > glow_pad || d < -(tf + glow_pad)) continue;
+
+            float cov_out = 0.5f - d;
+            if (cov_out < 0.0f) cov_out = 0.0f;
+            if (cov_out > 1.0f) cov_out = 1.0f;
+            float cov_in = 0.5f + (d + tf);
+            if (cov_in < 0.0f) cov_in = 0.0f;
+            if (cov_in > 1.0f) cov_in = 1.0f;
+            float core = cov_out * cov_in;
+
+            /* Synchronized diagonal wave (top-left -> bottom-right) matching the icon sheen 1:1 */
+            float nx = (float)(xx - x) * inv_w;
+            float dist = fabsf((nx + ny) - sweep_pos);
+            float wave = 0.0f;
+            if (dist < band_half) {
+                float t = 1.0f - (dist / band_half);
+                wave = t * t;
+            }
+
+            /* Crisp outer glow ONLY where the diagonal wave illuminates the border */
+            if (wave > 0.01f) {
+                float dist_band = (d > 0.0f) ? d : ((d < -tf) ? (-tf - d) : 0.0f);
+                float bloom = 1.0f - (dist_band / glow_pad);
+                if (bloom > 0.0f) {
+                    bloom = bloom * bloom;
+                    uint32_t gaa = (uint32_t)(135.0f * bloom * wave * intensity + 0.5f);
+                    if (gaa > 255) gaa = 255;
+                    if (gaa > 0) {
+                        row[xx] = blend_pixel(row[xx], np_rgba(235, 246, 255, (uint8_t)gaa));
+                    }
+                }
+            }
+
+            /* Calm translucent PS5 silver-white border (alpha 110) -> blazing pure white (255) as wave passes */
+            if (core > 0.005f) {
+                float a = (112.0f + 143.0f * wave) * core * intensity;
+                uint32_t aa = (uint32_t)(a + 0.5f);
+                if (aa > 255) aa = 255;
+                if (aa > 0) {
+                    uint8_t c = (uint8_t)(212 + (int)(43.0f * wave));
+                    row[xx] = blend_pixel(row[xx], np_rgba(c, (uint8_t)(c + (255 - c) / 2), 255, (uint8_t)aa));
+                }
+            }
+        }
+    }
+}
+
 void np_gfx_vgrad(int x, int y, int w, int h, uint32_t top_col, uint32_t bot_col) {
     if (w <= 0 || h <= 0) return;
     int x0 = x < 0 ? 0 : x;
@@ -725,10 +1101,102 @@ bool np_img_load_mem_into(const uint8_t *data, size_t len, uint32_t *dst_buf, in
     return ok;
 }
 
+void *np_gfx_alloc_onion(size_t bytes) {
+    if (bytes == 0) return NULL;
+    const size_t align = 0x200000; /* 2 MB aligned */
+    size_t aligned_bytes = (bytes + align - 1) & ~(align - 1);
+    size_t dmem_size = sceKernelGetDirectMemorySize();
+    int64_t phys = 0;
+    void *mapped = NULL;
+    if (sceKernelAllocateDirectMemory(0, (int64_t)dmem_size, aligned_bytes, align, 0, &phys) == 0 &&
+        sceKernelMapDirectMemory(&mapped, aligned_bytes, 0x03, 0, phys, align) == 0) {
+        return mapped;
+    }
+    return NULL;
+}
+
 void np_gfx_blit_hero_bg(const uint32_t *hero_pixels, int h) {
     if (!hero_pixels || h <= 0) return;
     if (h > NP_SCREEN_H) h = NP_SCREEN_H;
     memcpy(g_backbuf, hero_pixels, (size_t)NP_SCREEN_W * (size_t)h * sizeof(uint32_t));
+}
+
+void np_gfx_blit_hero_bg_blend(const uint32_t * __restrict__ from_pixels,
+                               const uint32_t * __restrict__ to_pixels, int h, uint8_t alpha) {
+    if (!to_pixels || h <= 0) return;
+    if (!from_pixels || alpha >= 254) {
+        np_gfx_blit_hero_bg(to_pixels, h);
+        return;
+    }
+    if (alpha <= 1) {
+        np_gfx_blit_hero_bg(from_pixels, h);
+        return;
+    }
+    if (h > NP_SCREEN_H) h = NP_SCREEN_H;
+    const size_t count = (size_t)NP_SCREEN_W * (size_t)h;
+    const uint32_t a = (uint32_t)alpha;
+    const uint32_t ia = 256u - a;
+    uint32_t * __restrict__ dst = g_backbuf;
+    /* 4-pixel unrolled SWAR blend (auto-vectorizes to AVX2 on PS5 Zen 2) */
+    size_t i = 0;
+    for (; i + 4 <= count; i += 4) {
+        for (size_t k = 0; k < 4; k++) {
+            uint32_t p0 = from_pixels[i + k];
+            uint32_t p1 = to_pixels[i + k];
+            uint32_t rb = (((p0 & 0x00FF00FFu) * ia + (p1 & 0x00FF00FFu) * a) >> 8) & 0x00FF00FFu;
+            uint32_t g  = (((p0 & 0x0000FF00u) * ia + (p1 & 0x0000FF00u) * a) >> 8) & 0x0000FF00u;
+            dst[i + k] = 0xFF000000u | rb | g;
+        }
+    }
+    for (; i < count; i++) {
+        uint32_t p0 = from_pixels[i];
+        uint32_t p1 = to_pixels[i];
+        uint32_t rb = (((p0 & 0x00FF00FFu) * ia + (p1 & 0x00FF00FFu) * a) >> 8) & 0x00FF00FFu;
+        uint32_t g  = (((p0 & 0x0000FF00u) * ia + (p1 & 0x0000FF00u) * a) >> 8) & 0x0000FF00u;
+        dst[i] = 0xFF000000u | rb | g;
+    }
+}
+
+void np_gfx_bake_hero_vignette(uint32_t *hero_pixels, int h) {
+    if (!hero_pixels || h <= 0) return;
+    /* Pre-bake Discover top, left, and bottom PS5 sapphire vignettes ONCE on the loader thread -> 0ms per frame! */
+    const uint32_t bg_r = 8, bg_g = 12, bg_b = 22;
+    const uint32_t top_r = 6, top_g = 10, top_b = 20;
+    for (int y = 0; y < h; y++) {
+        uint32_t *row = &hero_pixels[(size_t)y * NP_SCREEN_W];
+        /* Top vignette (0..160) */
+        uint32_t top_a = (y < 160) ? (uint32_t)(195 * (160 - y) / 160) : 0;
+        /* Bottom vignette (350..h for x>=320, 440..h for x<320) */
+        uint32_t bot_a_r = (y >= 350 && h > 350) ? (uint32_t)(255 * (y - 350) / (h - 350)) : 0;
+        uint32_t bot_a_l = (y >= 440 && h > 440) ? (uint32_t)(255 * (y - 440) / (h - 440)) : 0;
+        for (int x = 0; x < NP_SCREEN_W; x++) {
+            uint32_t p = row[x];
+            uint32_t r = p & 0xFFu;
+            uint32_t g = (p >> 8) & 0xFFu;
+            uint32_t b = (p >> 16) & 0xFFu;
+            if (top_a > 0) {
+                uint32_t ia = 255u - top_a;
+                r = (r * ia + top_r * top_a) >> 8;
+                g = (g * ia + top_g * top_a) >> 8;
+                b = (b * ia + top_b * top_a) >> 8;
+            }
+            if (x < 1140) {
+                uint32_t la = (uint32_t)(232 * (1140 - x) / 1140);
+                uint32_t ia = 255u - la;
+                r = (r * ia + bg_r * la) >> 8;
+                g = (g * ia + bg_g * la) >> 8;
+                b = (b * ia + bg_b * la) >> 8;
+            }
+            uint32_t ba = (x >= 320) ? bot_a_r : bot_a_l;
+            if (ba > 0) {
+                uint32_t ia = 255u - ba;
+                r = (r * ia + bg_r * ba) >> 8;
+                g = (g * ia + bg_g * ba) >> 8;
+                b = (b * ia + bg_b * ba) >> 8;
+            }
+            row[x] = 0xFF000000u | (b << 16) | (g << 8) | r;
+        }
+    }
 }
 
 void np_img_free(NpImage *img) {

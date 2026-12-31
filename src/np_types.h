@@ -19,7 +19,7 @@
 #define NP_CACHE_CATALOG "/data/nextport/catalog_cache.json"
 
 /* Default online URLs (Cloudflare Worker primary + multi-CDN catalog fallback mirrors) */
-#define NP_APP_VERSION           "1.1.2"
+#define NP_APP_VERSION           "1.2.0"
 #define NP_DEFAULT_CATALOG_URL   "https://nextport-dl.a-fzc17.workers.dev/catalog.json"
 #define NP_DEFAULT_BACKUP_URL    "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/catalog.json"
 #define NP_DEFAULT_BACKUP_URL_2  "https://raw.githubusercontent.com/youss17x/nextport-store/main/server/catalog.json"
@@ -80,6 +80,7 @@ typedef struct {
     bool installed;
     bool update_available;
     bool coming_soon;
+    int64_t release_ts;     /* Optional Unix UTC timestamp when Install auto-unlocks (0 = none) */
     char installed_ver[32]; /* e.g. 01.001.000 from /user/appmeta/<id>/param.json */
     bool favorite;
     bool icon_loaded;
@@ -195,8 +196,9 @@ typedef struct {
     int dl_sel;          /* selected local .pkg in Downloads page */
 
     /* Persistent Store Settings */
-    int  bgm_volume;       /* 0=Off, 100=On */
-    int  language;         /* 0=EN, 1=AR, 2=FR, 3=ES, 4=DE, 5=IT, 6=PT */
+    int  bgm_volume;        /* 0=Off, 100=On */
+    bool dualsense_haptics; /* true=On (DualSense speaker BGM + beat-locked vibration), false=Off */
+    int  language;          /* 0=EN, 1=AR, 2=FR, 3=ES, 4=DE, 5=IT, 6=PT */
     int  pkg_dl_mode;      /* 0=Ask, 1=Direct PS5 Queue, 2=Save to Disk */
     int  dl_disk;          /* 0=Ask, 1=Internal (/data/pkg), 2=USB Drive (/mnt/usb0) */
     bool delete_pkg_after; /* true=Delete local .pkg after successful install */

@@ -37,5 +37,6 @@ void np_pad_poll(NpPadState *st);
 void np_pad_set_lightbar(uint8_t r, uint8_t g, uint8_t b);
 void np_pad_rumble_tick(uint8_t small_motor, uint8_t large_motor, int frames);
 void np_pad_update_rumble(void);
+void np_pad_set_music_haptics(float bass, float high, int strength_pct);
 
 #endif /* NP_PAD_H */
