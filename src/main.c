@@ -1204,10 +1204,12 @@ static void handle_input(const NpPadState *pad) {
         if (g_app.dl.status == NP_DL_RUNNING) {
             if (pad->pressed & NP_BTN_CROSS) {
                 g_app.dl.pause_requested = !g_app.dl.pause_requested;
+                np_pause_mod_stream(g_app.dl.pause_requested != 0);
                 ui_feedback_select();
             } else if (pad->pressed & NP_BTN_CIRCLE) {
                 g_app.dl.pause_requested = 0;
                 g_app.dl.cancel_requested = 1;
+                np_cancel_mod_stream();
                 ui_feedback_back();
             }
         } else if (g_app.dl.status != NP_DL_INSTALLING) {
@@ -1362,6 +1364,21 @@ static void handle_input(const NpPadState *pad) {
             }
         }
     } else if (g_app.page == NP_PAGE_DOWNLOADS) {
+        if ((pad->pressed & NP_BTN_R2) && g_app.dl.status == NP_DL_RUNNING) {
+            g_app.dl.pause_requested = !g_app.dl.pause_requested;
+            np_pause_mod_stream(g_app.dl.pause_requested != 0);
+            ui_feedback_select();
+            show_toast(g_app.dl.pause_requested ? "Download paused" : "Download resumed", false);
+        } else if ((pad->pressed & NP_BTN_CIRCLE) && g_app.dl.status == NP_DL_RUNNING) {
+            g_app.dl.pause_requested = 0;
+            g_app.dl.cancel_requested = 1;
+            np_cancel_mod_stream();
+            ui_feedback_back();
+            show_toast("Cancelling download...", false);
+        } else if ((pad->pressed & NP_BTN_CIRCLE) && g_app.dl.status != NP_DL_IDLE && g_app.dl.status != NP_DL_INSTALLING) {
+            g_app.dl.status = NP_DL_IDLE;
+            ui_feedback_back();
+        }
         int lcnt = library_game_count();
         if (g_app.dl_sel >= lcnt) g_app.dl_sel = (lcnt > 0) ? (lcnt - 1) : 0;
         if (lcnt > 0) {
@@ -1392,7 +1409,7 @@ static void handle_input(const NpPadState *pad) {
             show_toast(L->toast_refreshed, false);
         }
     } else if (g_app.page == NP_PAGE_SETTINGS) {
-        const int total_items = 5;
+        const int total_items = 6;
         if (pad->repeated & NP_BTN_UP) {
             g_app.settings_btn = (g_app.settings_btn + total_items - 1) % total_items;
             ui_feedback_move();
@@ -1406,6 +1423,30 @@ static void handle_input(const NpPadState *pad) {
         } else if (pad->pressed & NP_BTN_CROSS) {
             if (g_app.settings_btn <= 3) {
                 adjust_setting(g_app.settings_btn, 1);
+            } else if (g_app.settings_btn == 4) {
+                bool is_ar = (strcmp(L->code, "AR") == 0);
+                if (g_app.dl.status == NP_DL_RUNNING || g_app.dl.status == NP_DL_INSTALLING || g_app.bgft_track_count > 0) {
+                    ui_feedback_back();
+                    show_toast(is_ar ? "انتظر انتهاء التحميل الجاري أولاً"
+                                     : "Wait for active downloads to finish first", true);
+                } else {
+                    ui_feedback_select();
+                    int cleaned = np_clean_leftover_game_data(g_app.games, g_app.game_count);
+                    refresh_storage_and_pkgs();
+                    if (cleaned < 0) {
+                        show_toast(is_ar ? "المساعد غير جاهز (تأكد من تفعيل elfldr 9021)"
+                                         : "Helper not ready (enable elfldr on port 9021)", true);
+                    } else if (cleaned == 0) {
+                        show_toast(is_ar ? "لا توجد بقايا لألعاب محذوفة"
+                                         : "No leftover game data found", false);
+                    } else {
+                        char tmsg[128];
+                        snprintf(tmsg, sizeof(tmsg),
+                                 is_ar ? "تم تنظيف بقايا %d لعبة محذوفة بنجاح!"
+                                       : "Cleaned %d leftover game folder(s)!", cleaned);
+                        show_toast(tmsg, false);
+                    }
+                }
             }
         } else if (pad->pressed & NP_BTN_SQUARE) {
             ui_feedback_select();
@@ -1807,16 +1848,42 @@ static void render_featured_page(void) {
         char ptxt[128];
         if (g_app.dl.status == NP_DL_INSTALLING) {
             snprintf(ptxt, sizeof(ptxt), "%s", g_app.dl.status_msg[0] ? g_app.dl.status_msg : "Installing...");
-        } else if (g_app.dl.total >= 1024ULL * 1024ULL * 1024ULL) {
-            double dl_gb = (double)g_app.dl.downloaded / (1024.0 * 1024.0 * 1024.0);
-            double tot_gb = (double)g_app.dl.total / (1024.0 * 1024.0 * 1024.0);
-            snprintf(ptxt, sizeof(ptxt), "%s  %.0f%%  |  %.2f / %.2f GB  |  %.1f MB/s",
-                     E->lbl_downloading, pct, dl_gb, tot_gb, g_app.dl.speed_mbps);
+        } else if (g_app.dl.pause_requested) {
+            if (g_app.dl.total >= 1024ULL * 1024ULL * 1024ULL) {
+                double dl_gb = (double)g_app.dl.downloaded / (1024.0 * 1024.0 * 1024.0);
+                double tot_gb = (double)g_app.dl.total / (1024.0 * 1024.0 * 1024.0);
+                snprintf(ptxt, sizeof(ptxt), "%s  %.0f%%  |  %.2f / %.2f GB", L->toast_dl_paused, pct, dl_gb, tot_gb);
+            } else {
+                double dl_mb = (double)g_app.dl.downloaded / (1024.0 * 1024.0);
+                double tot_mb = (double)g_app.dl.total / (1024.0 * 1024.0);
+                snprintf(ptxt, sizeof(ptxt), "%s  %.0f%%  |  %.0f / %.0f MB", L->toast_dl_paused, pct, dl_mb, tot_mb);
+            }
         } else {
-            double dl_mb = (double)g_app.dl.downloaded / (1024.0 * 1024.0);
-            double tot_mb = (double)g_app.dl.total / (1024.0 * 1024.0);
-            snprintf(ptxt, sizeof(ptxt), "%s  %.0f%%  |  %.0f / %.0f MB  |  %.1f MB/s",
-                     E->lbl_downloading, pct, dl_mb, tot_mb, g_app.dl.speed_mbps);
+            uint32_t eta_sec = 0;
+            if (g_app.dl.speed_mbps >= 0.1 && g_app.dl.total > g_app.dl.downloaded) {
+                double rem_mb = (double)(g_app.dl.total - g_app.dl.downloaded) / (1024.0 * 1024.0);
+                double sec = rem_mb / g_app.dl.speed_mbps;
+                if (sec >= 1.0 && sec < 86400.0) eta_sec = (uint32_t)sec;
+            }
+            if (g_app.dl.total >= 1024ULL * 1024ULL * 1024ULL) {
+                double dl_gb = (double)g_app.dl.downloaded / (1024.0 * 1024.0 * 1024.0);
+                double tot_gb = (double)g_app.dl.total / (1024.0 * 1024.0 * 1024.0);
+                if (eta_sec > 0)
+                    snprintf(ptxt, sizeof(ptxt), "%s  %.0f%%  |  %.2f / %.2f GB  |  %.1f MB/s  |  %um %02us",
+                             E->lbl_downloading, pct, dl_gb, tot_gb, g_app.dl.speed_mbps, eta_sec / 60u, eta_sec % 60u);
+                else
+                    snprintf(ptxt, sizeof(ptxt), "%s  %.0f%%  |  %.2f / %.2f GB  |  %.1f MB/s",
+                             E->lbl_downloading, pct, dl_gb, tot_gb, g_app.dl.speed_mbps);
+            } else {
+                double dl_mb = (double)g_app.dl.downloaded / (1024.0 * 1024.0);
+                double tot_mb = (double)g_app.dl.total / (1024.0 * 1024.0);
+                if (eta_sec > 0)
+                    snprintf(ptxt, sizeof(ptxt), "%s  %.0f%%  |  %.0f / %.0f MB  |  %.1f MB/s  |  %um %02us",
+                             E->lbl_downloading, pct, dl_mb, tot_mb, g_app.dl.speed_mbps, eta_sec / 60u, eta_sec % 60u);
+                else
+                    snprintf(ptxt, sizeof(ptxt), "%s  %.0f%%  |  %.0f / %.0f MB  |  %.1f MB/s",
+                             E->lbl_downloading, pct, dl_mb, tot_mb, g_app.dl.speed_mbps);
+            }
         }
         np_text_draw_clipped(px + 18, py + 10, pw - 36, ptxt, 17, true, np_rgba(230, 245, 255, 255));
         int bar_x = px + 18, bar_y = py + 40, bar_w = pw - 36, bar_h = 12;
@@ -2301,17 +2368,17 @@ static void render_downloads_page(void) {
         }
         np_text_draw_clipped(lx + 30, y + 144, lw - 380, stats, 19, true, np_rgba(240, 248, 255, 255));
 
-        /* Crisp DualSense Action Buttons inside Download Card (Pause/Resume + Cancel) */
+        /* Crisp DualSense Action Buttons inside Download Card (R2 Pause/Resume + O Cancel) */
         if (g_app.dl.status == NP_DL_RUNNING) {
             const char *p_lbl = paused ? L->dl_btn_resume : L->dl_btn_pause;
-            int w_p = np_gfx_measure_ps_btn("X", p_lbl) + 30;
+            int w_p = np_gfx_measure_ps_btn("R2", p_lbl) + 30;
             int w_c = np_gfx_measure_ps_btn("O", L->dl_btn_cancel) + 30;
             int cx_btn = lx + lw - 28 - w_c;
             int px_btn = cx_btn - 12 - w_p;
             draw_glass_panel(px_btn, y + 136, w_p, 46, 23,
                              np_rgba(255, 255, 255, 30), np_rgba(18, 30, 56, 155),
                              np_rgba(215, 238, 255, 110), true);
-            np_gfx_draw_ps_btn(px_btn + 15, y + 141, "X", p_lbl);
+            np_gfx_draw_ps_btn(px_btn + 15, y + 141, "R2", p_lbl);
 
             draw_glass_panel(cx_btn, y + 136, w_c, 46, 23,
                              np_rgba(255, 255, 255, 24), np_rgba(32, 18, 34, 155),
@@ -2346,14 +2413,23 @@ static void render_downloads_page(void) {
     } else {
         const NpLangExtra *E = cur_lang_ex();
         const NpLangManage *M = cur_lang_mg();
-        char hdr[128];
-        snprintf(hdr, sizeof(hdr), "%s (%d)", L->cat_installed, lcnt);
-        np_text_draw(lx + 4, y, hdr, 20, true, np_rgba(205, 224, 250, 245));
+        int hdr_y = y;
         y += 38;
-        int max_rows = (g_app.bgft_track_count > 0) ? 5 : 6;
+        int avail_h = 984 - y;
+        int max_rows = avail_h / 104;
+        if (max_rows < 1) max_rows = 1;
+        if (max_rows > 7) max_rows = 7;
         int start = 0;
         if (g_app.dl_sel >= max_rows) start = g_app.dl_sel - (max_rows - 1);
-        for (int i = start; i < lcnt && (i - start) < max_rows; i++) {
+        int end = start + max_rows;
+        if (end > lcnt) end = lcnt;
+        char hdr[128];
+        if (lcnt > max_rows)
+            snprintf(hdr, sizeof(hdr), "%s (%d)   •   %d-%d / %d", L->cat_installed, lcnt, start + 1, end, lcnt);
+        else
+            snprintf(hdr, sizeof(hdr), "%s (%d)", L->cat_installed, lcnt);
+        np_text_draw(lx + 4, hdr_y, hdr, 20, true, np_rgba(205, 224, 250, 245));
+        for (int i = start; i < end; i++) {
             NpGame *g = library_game_at(i);
             if (!g) break;
             bool sel = (i == g_app.dl_sel);
@@ -2509,12 +2585,17 @@ static void render_settings_page(void) {
     const char *ds_title = is_ar ? "اهتزاز وسماعة DualSense" : "DualSense Haptics";
     const char *ds_desc  = is_ar ? "تشغيل أو إيقاف اهتزاز الإيقاع والموسيقى في يد DualSense بشكل مستقل عن موسيقى التلفاز."
                                  : "Enable or disable beat-synced DualSense vibration and speaker music independently from TV music.";
+    const char *cl_title = is_ar ? "تنظيف بقايا الألعاب المحذوفة" : "Clean Leftover Game Data";
+    const char *cl_val   = is_ar ? "اضغط X لتنظيف /data" : "Press X to clean orphaned /data";
+    const char *cl_desc  = is_ar ? "يمسح تلقائياً بقايا /data للألعاب التي حذفتها من واجهة PS5 (لا يلمس أي لعبة مثبتة حالياً). استخدمه قبل إعادة تثبيت أي لعبة لا تعمل."
+                                 : "Safely removes leftover /data folders from games deleted via the PS5 Home Screen (never touches installed games). Use before reinstalling a game that won't launch.";
 
-    const char *s_titles[5] = {
+    const char *s_titles[6] = {
         L->set_language,
         L->set_pkg_downloads,
         L->set_music,
         ds_title,
+        cl_title,
         L->set_support
     };
     char lang_val[64];
@@ -2523,7 +2604,7 @@ static void render_settings_page(void) {
     } else {
         snprintf(lang_val, sizeof(lang_val), "%s", L->name);
     }
-    const char *s_vals[5];
+    const char *s_vals[6];
     s_vals[0] = lang_val;
     s_vals[1] = (g_app.pkg_dl_mode == 0) ? L->val_ask
 #if NP_ENABLE_DISK_DOWNLOAD
@@ -2533,26 +2614,27 @@ static void render_settings_page(void) {
 #endif
     s_vals[2] = (g_app.bgm_volume > 0) ? L->val_on : L->val_off;
     s_vals[3] = g_app.dualsense_haptics ? L->val_on : L->val_off;
-    s_vals[4] = "@youss17x  |  GitHub";
+    s_vals[4] = cl_val;
+    s_vals[5] = "@youss17x  |  GitHub";
 
-    /* Frosted Glass Left Sidebar (x=84..660, 5 clean items) */
+    /* Frosted Glass Left Sidebar (x=84..660, 6 clean items) */
     int sy = 188;
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 6; i++) {
         bool sel = (i == g_app.settings_btn);
         if (sel) {
-            np_gfx_round_rect_vgrad(84, sy, 576, 86, 18,
+            np_gfx_round_rect_vgrad(84, sy, 576, 82, 18,
                                     np_rgba(255, 255, 255, 248), np_rgba(218, 234, 255, 238));
-            np_gfx_round_rect_outline(84, sy, 576, 86, 18, 1, np_rgba(255, 255, 255, 255));
+            np_gfx_round_rect_outline(84, sy, 576, 82, 18, 1, np_rgba(255, 255, 255, 255));
         } else {
-            draw_glass_panel(84, sy, 576, 86, 18,
+            draw_glass_panel(84, sy, 576, 82, 18,
                              np_rgba(30, 44, 72, 145), np_rgba(12, 18, 34, 185),
                              np_rgba(200, 225, 255, 65), false);
         }
-        np_text_draw_clipped(112, sy + 17, 520, s_titles[i], 20, true,
+        np_text_draw_clipped(112, sy + 15, 520, s_titles[i], 20, true,
                              sel ? np_rgba(10, 14, 24, 255) : np_rgba(255, 255, 255, 255));
-        np_text_draw_clipped(112, sy + 47, 520, s_vals[i], 16, false,
+        np_text_draw_clipped(112, sy + 45, 520, s_vals[i], 16, false,
                              sel ? np_rgba(25, 90, 195, 255) : np_rgba(170, 194, 228, 240));
-        sy += 102;
+        sy += 96;
     }
 
     /* Grand Frosted Glass Right Detail Panel (x=700..1836) */
@@ -2562,7 +2644,7 @@ static void render_settings_page(void) {
                      np_rgba(205, 230, 255, 88), true);
 
     int idx = g_app.settings_btn;
-    if (idx < 0 || idx >= 5) idx = 0;
+    if (idx < 0 || idx >= 6) idx = 0;
     np_text_draw(rx + 44, ry + 34, s_titles[idx], 32, true, np_rgba(255, 255, 255, 255));
 
     if (idx == 0) {
@@ -2653,6 +2735,16 @@ static void render_settings_page(void) {
             np_text_draw(rx + 106, oy + 22, opt_lbl[o], 22, true,
                          act ? np_rgba(10, 14, 24, 255) : np_rgba(235, 244, 255, 245));
         }
+    } else if (idx == 4) {
+        /* Clean Leftover Game Data (Orphaned /data folders of uninstalled games) */
+        np_text_draw_wrapped(rx + 44, ry + 86, rw - 88, 3, cl_desc, 20, false, np_rgba(195, 212, 238, 240));
+        const char *btn_lbl = is_ar ? "تنظيف بقايا الألعاب المحذوفة الآن" : "Clean Leftover Data Now";
+        int bw = np_gfx_measure_ps_btn("X", btn_lbl) + 64;
+        if (bw < 420) bw = 420;
+        np_gfx_round_rect_vgrad(rx + 44, ry + 220, bw, 72, 22,
+                                np_rgba(26, 124, 240, 250), np_rgba(14, 76, 185, 252));
+        np_gfx_round_rect_outline(rx + 44, ry + 220, bw, 72, 22, 1, np_rgba(155, 218, 255, 205));
+        np_gfx_draw_ps_btn(rx + 74, ry + 238, "X", btn_lbl);
     } else {
         /* Clean 2-Card Accounts Showcase (X @youss17x & GitHub ONLY — no Ko-fi duplication!) */
         np_text_draw(rx + 44, ry + 82, L->set_support_desc, 20, false, np_rgba(195, 212, 238, 240));

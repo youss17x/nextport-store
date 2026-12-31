@@ -811,7 +811,7 @@ static void *par_ring_worker(void *arg) {
 
     for (;;) {
         pthread_mutex_lock(&pl->mu);
-        if (pl->max_inflight <= 0) pl->max_inflight = (g_last_inflight > 0) ? g_last_inflight : 4;
+        if (pl->max_inflight <= 0) pl->max_inflight = (g_last_inflight >= 6) ? g_last_inflight : 8;
         while (!pl->abort_flag && pl->next_assign < pl->total_chunks &&
                (pl->in_flight >= pl->max_inflight ||
                 pl->next_assign >= pl->next_send + NP_RING_SLOTS ||
@@ -846,14 +846,17 @@ static void *par_ring_worker(void *arg) {
         if (ok) {
             s->len = (size_t)((cend - cstart) + 1);
             s->state = 2; /* READY */
-            if (!pl->speed_probed && (cid >= 4 || pl->total_chunks <= 4)) {
+            /* Adaptive warm-connection speed probe: re-checks periodically so a single
+             * cold TLS handshake or CDN hiccup can NEVER permanently lock a 28 GB
+             * download to 1-3 workers! */
+            if (cid >= 6 && (!pl->speed_probed || (cid & 15u) == 0)) {
                 pl->speed_probed = 1;
                 long ms = (tv1.tv_sec - tv0.tv_sec) * 1000L + (tv1.tv_usec - tv0.tv_usec) / 1000L;
-                if (ms < 1800)      pl->max_inflight = NP_PAR_WORKERS; /* Fast/Fiber -> 12 workers x 2MB full speed! */
-                else if (ms < 3000) pl->max_inflight = 6;              /* Medium -> 6 workers */
-                else if (ms < 4800) pl->max_inflight = 3;              /* Slow -> 3 workers */
-                else                pl->max_inflight = 1;              /* Very slow (<3.5 Mbps) -> 1 stream, zero timeout! */
-                g_last_inflight = pl->max_inflight;
+                if (ms < 2500)      pl->max_inflight = NP_PAR_WORKERS; /* Full 12 workers x 2MB! */
+                else if (ms < 4500) pl->max_inflight = 8;              /* Medium -> 8 workers */
+                else if (ms < 8000) pl->max_inflight = 4;              /* Slow -> 4 workers */
+                else                pl->max_inflight = 2;              /* Very slow (<2 Mbps) -> 2 streams */
+                if (pl->max_inflight >= 8) g_last_inflight = pl->max_inflight;
             }
             pthread_cond_broadcast(&pl->cv_free);
         } else {
@@ -2175,10 +2178,15 @@ static long long helper_ms_now(void) {
     return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000LL);
 }
 
+static volatile int g_npak_cancel = 0;
+static volatile int g_npak_pause = 0;
+
 static int sr_read_exact(NpakSockReader *sr, void *dst, size_t want) {
     uint8_t *out = (uint8_t *)dst;
     size_t got = 0;
     while (got < want) {
+        while (g_npak_pause && !g_npak_cancel) usleep(100000);
+        if (g_npak_cancel) return 0;
         if (sr->pos < sr->len) {
             size_t avail = sr->len - sr->pos;
             size_t take = (want - got < avail) ? (want - got) : avail;
@@ -2567,7 +2575,10 @@ static int extract_mod_npak_stream(const char *local_url, const char *install_di
     for (;;) {
         if (spool.err) { extracted = -8; break; }
         uint8_t hdr2[2];
-        if (!sr_read_exact(&sr, hdr2, 2)) break;
+        if (!sr_read_exact(&sr, hdr2, 2)) {
+            if (g_npak_cancel) extracted = -9;
+            break;
+        }
         uint16_t nrlen = rd_le16(hdr2);
         if (nrlen == 0) break;
         if (nrlen >= 250) { extracted = -5; break; }
@@ -2808,7 +2819,9 @@ stream_chunk_loop:;
     pthread_mutex_destroy(&spool.mu);
     if (spool.err && extracted >= 0) extracted = -8;
 
+    if (g_npak_cancel) extracted = -9;
     fclose(fm);
+    if (extracted <= 0) unlink(manifest_path);
     free(sbuf);
     free(cbuf);
     free(rbuf);
@@ -3143,7 +3156,7 @@ static void handle_client(int cfd) {
     if (nl) *nl = '\0';
 
     if (strcmp(buf, "PING") == 0) {
-        send_reply(cfd, "PONG v25\n");
+        send_reply(cfd, "PONG v27\n");
         return;
     }
 
@@ -3632,6 +3645,33 @@ static void handle_client(int cfd) {
         return;
     }
 
+    if (strncmp(buf, "CLEAN_DATA|", 11) == 0) {
+        const char *dd = buf + 11;
+        if (!is_safe_data_name(dd) || strcmp(dd, "nextport") == 0) {
+            send_reply(cfd, "ERR BAD_DIR\n");
+            return;
+        }
+        char dp[256];
+        snprintf(dp, sizeof(dp), "/data/%s", dd);
+        struct stat dst;
+        if (stat(dp, &dst) != 0 || !S_ISDIR(dst.st_mode)) {
+            send_reply(cfd, "NONE\n");
+            return;
+        }
+        char trash[300];
+        snprintf(trash, sizeof(trash), "/data/.np_trash_%s_%lu", dd, (unsigned long)time(NULL));
+        if (rename(dp, trash) == 0) {
+            spawn_rm_rf_bg(trash);
+        } else {
+            spawn_rm_rf_bg(dp);
+        }
+        char lbuf[160];
+        snprintf(lbuf, sizeof(lbuf), "CLEAN_DATA dir=%s CLEANED", dd);
+        log_line(lbuf);
+        send_reply(cfd, "CLEANED\n");
+        return;
+    }
+
     if (strncmp(buf, "CLEAR_CACHE|", 12) == 0) {
         const char *dd = buf + 12;
         if (!is_safe_data_name(dd)) {
@@ -3733,7 +3773,28 @@ static void handle_client(int cfd) {
         return;
     }
 
+    if (strcmp(buf, "NPAK_CANCEL") == 0) {
+        g_npak_cancel = 1;
+        g_npak_pause = 0;
+        send_reply(cfd, "OK\n");
+        return;
+    }
+
+    if (strcmp(buf, "NPAK_PAUSE") == 0) {
+        g_npak_pause = 1;
+        send_reply(cfd, "OK\n");
+        return;
+    }
+
+    if (strcmp(buf, "NPAK_RESUME") == 0) {
+        g_npak_pause = 0;
+        send_reply(cfd, "OK\n");
+        return;
+    }
+
     if (strncmp(buf, "STREAM_MOD_NPAK|", 16) == 0) {
+        g_npak_cancel = 0;
+        g_npak_pause = 0;
         char *lurl = buf + 16;
         char *idir = strchr(lurl, '|');
         char *mp = idir ? strchr(idir + 1, '|') : NULL;

@@ -13,6 +13,7 @@ bool np_dpi_install_pkg(const NpGame *game, char *err_buf, size_t err_cap);
 
 /* Send ONLY the game's Update/Patch PKG (patch_url) to BGFT / helper / etaHEN DPI. */
 bool np_dpi_install_patch(const NpGame *game, char *err_buf, size_t err_cap);
+void np_set_hb_dl_sink(NpDownloadState *dl);
 
 /* Start background thread to download .pkg to selected disk and trigger install. */
 bool np_start_pkg_download(NpApp *app, const NpGame *game);
@@ -63,8 +64,19 @@ bool np_send_store_log_report(const char *ps5_fw, const NpNetDiag *diag,
 /* Run quick network & helper diagnostics (Cloudflare Worker, jsDelivr Mirror, BGFT Helper). */
 void np_run_net_diag(NpNetDiag *out);
 
-/* Install / Remove a game Mod (.pkg via BGFT or .zip extracted into /data/<game>/ with manifest). */
+/* Install / Remove a game Mod (.pkg via BGFT, .zip or multi-GB .npak extracted into /data/<game>/ with manifest). */
+typedef struct {
+    int      phase;       /* 0 = idle, 1 = downloading, 2 = extracting */
+    uint64_t downloaded;
+    uint64_t total;
+    uint32_t speed_kbps;
+} NpModProgress;
+
+void np_get_mod_progress(NpModProgress *out);
 bool np_install_mod(const NpGame *g, NpMod *m, char *msg_buf, size_t msg_cap);
+void np_cancel_mod_stream(void);
+void np_pause_mod_stream(bool pause);
+int  np_clean_leftover_game_data(NpGame *games, int count);
 bool np_remove_mod(const NpGame *g, NpMod *m, char *msg_buf, size_t msg_cap);
 void np_refresh_game_mods_state(NpGame *g);
 

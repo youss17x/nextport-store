@@ -19,7 +19,7 @@
 #define NP_CACHE_CATALOG "/data/nextport/catalog_cache.json"
 
 /* Default online URLs (Cloudflare Worker primary + multi-CDN catalog fallback mirrors) */
-#define NP_APP_VERSION           "1.2.1"
+#define NP_APP_VERSION           "1.2.2"
 #define NP_DEFAULT_CATALOG_URL   "https://nextport-dl.a-fzc17.workers.dev/catalog.json"
 #define NP_DEFAULT_BACKUP_URL    "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/catalog.json"
 #define NP_DEFAULT_BACKUP_URL_2  "https://raw.githubusercontent.com/youss17x/nextport-store/main/server/catalog.json"

@@ -1,8 +1,8 @@
 {
-  "version": "1.2.1",
-  "min_version": "1.2.1",
+  "version": "1.2.2",
+  "min_version": "1.2.2",
   "force": true,
   "eboot_url": "https://nextport-dl.a-fzc17.workers.dev/app/eboot.bin",
   "helper_url": "https://nextport-dl.a-fzc17.workers.dev/app/np_bgft_helper.elf",
-  "notes": "+72% faster PS5 BGFT downloads on fast/fiber internet (Helper v23 — 12-worker full speed with sticky speed memory across Range requests, while keeping 1-stream stability on slow internet!)\nIncludes all v1.2.0 fixes: 1-hour CDN auto-refresh (no CE-107879-2), Issue #19 rtld toast fix, live MB/s speed bar & duplicate-download guard"
+  "notes": "4x faster .npak downloads (Helper v27 adaptive 12-worker probe), real R2 Pause/Resume + O Cancel with clean manifest rollback, live ETA on Discover, Library scroll fix, and new Settings -> Clean Leftover Game Data tool!"
 }

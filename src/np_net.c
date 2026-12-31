@@ -244,20 +244,9 @@ static bool np_bgft_helper_ping_v3(void) {
     char resp[64];
     if (!tcp_send_recv(NP_BGFT_HELPER_PORT, "PING\n", 5, resp, sizeof(resp)))
         return false;
-    if (strstr(resp, "PONG v25") != NULL) return true;
-    if (strstr(resp, "PONG v2") != NULL || strstr(resp, "PONG v3") != NULL ||
-        strstr(resp, "PONG v4") != NULL || strstr(resp, "PONG v5") != NULL ||
-        strstr(resp, "PONG v6") != NULL || strstr(resp, "PONG v7") != NULL ||
-        strstr(resp, "PONG v8") != NULL || strstr(resp, "PONG v9") != NULL ||
-        strstr(resp, "PONG v10") != NULL || strstr(resp, "PONG v11") != NULL ||
-        strstr(resp, "PONG v12") != NULL || strstr(resp, "PONG v13") != NULL ||
-        strstr(resp, "PONG v14") != NULL || strstr(resp, "PONG v15") != NULL ||
-        strstr(resp, "PONG v16") != NULL || strstr(resp, "PONG v17") != NULL ||
-        strstr(resp, "PONG v18") != NULL || strstr(resp, "PONG v19") != NULL ||
-        strstr(resp, "PONG v20") != NULL || strstr(resp, "PONG v21") != NULL ||
-        strstr(resp, "PONG v22") != NULL || strstr(resp, "PONG v23") != NULL ||
-        strstr(resp, "PONG v24") != NULL) {
-        /* Older v2-v8 resident helper supports QUIT — cleanly reload v9 in RAM without PS5 reboot! */
+    if (strstr(resp, "PONG v27") != NULL) return true;
+    if (strstr(resp, "PONG v") != NULL) {
+        /* Older resident helper (v2-v26) supports QUIT — cleanly reload v27 in RAM without PS5 reboot! */
         char qresp[32];
         (void)tcp_send_recv(NP_BGFT_HELPER_PORT, "QUIT\n", 5, qresp, sizeof(qresp));
         usleep(250000);
@@ -2085,7 +2074,39 @@ void np_refresh_game_mods_state(NpGame *g) {
 static bool np_dpi_install_url(const char *pkg_url, const char *display_title,
                                const char *icon_url, char *err_buf, size_t err_cap);
 
+static volatile int g_mod_cancel = 0;
+
+void np_cancel_mod_stream(void) {
+    g_mod_cancel = 1;
+    char resp[32];
+    (void)tcp_send_recv_timeout(NP_BGFT_HELPER_PORT, "NPAK_CANCEL\n", 12, resp, sizeof(resp), 3);
+}
+
+void np_pause_mod_stream(bool pause) {
+    char resp[32];
+    const char *cmd = pause ? "NPAK_PAUSE\n" : "NPAK_RESUME\n";
+    (void)tcp_send_recv_timeout(NP_BGFT_HELPER_PORT, cmd, strlen(cmd), resp, sizeof(resp), 3);
+}
+
+int np_clean_leftover_game_data(NpGame *games, int count) {
+    if (!games || count <= 0) return -1;
+    if (!np_bgft_helper_ensure_started()) return -1;
+    int cleaned = 0;
+    for (int i = 0; i < count; i++) {
+        if (!games[i].data_dir[0]) continue;
+        np_refresh_game_install_state(&games[i]);
+        if (games[i].installed) continue;
+        char req[128], resp[64];
+        int rl = snprintf(req, sizeof(req), "CLEAN_DATA|%s\n", games[i].data_dir);
+        if (rl > 0 && tcp_send_recv_timeout(NP_BGFT_HELPER_PORT, req, (size_t)rl, resp, sizeof(resp), 5)) {
+            if (strncmp(resp, "CLEANED", 7) == 0) cleaned++;
+        }
+    }
+    return cleaned;
+}
+
 bool np_install_mod(const NpGame *g, NpMod *m, char *msg_buf, size_t msg_cap) {
+    g_mod_cancel = 0;
     if (!g || !m || !m->url[0]) return false;
     if (strcasecmp(m->format, "pkg") == 0) {
         char dtitle[160];
@@ -2123,6 +2144,13 @@ bool np_install_mod(const NpGame *g, NpMod *m, char *msg_buf, size_t msg_cap) {
             mod_prog_set(3, 0, 0, 0);
             bool ext_ok = false;
             for (int iter = 0; iter < 28800; iter++) {
+                if (g_mod_cancel) {
+                    char cresp[32];
+                    (void)tcp_send_recv_timeout(NP_BGFT_HELPER_PORT, "NPAK_CANCEL\n", 12, cresp, sizeof(cresp), 3);
+                    mod_prog_set(0, 0, 0, 0);
+                    if (msg_buf && msg_cap) snprintf(msg_buf, msg_cap, "Download cancelled");
+                    return false;
+                }
                 usleep(500000);
                 char stresp[128];
                 if (!tcp_send_recv_timeout(NP_BGFT_HELPER_PORT, "NPAK_STATUS\n", 12, stresp, sizeof(stresp), 5))
