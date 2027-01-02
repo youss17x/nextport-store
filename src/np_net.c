@@ -84,6 +84,54 @@ static bool np_decode_worker_key(char *out, size_t cap) {
 }
 
 static char g_vip_header_val[128] = "";
+static char g_device_id[40] = "";
+static bool np_data_fs_safe(void);
+static void ensure_dirs(void);
+static bool helper_read_np_file(const char *name, char *out, size_t cap);
+static bool helper_write_np_file(const char *name, const char *compact_json);
+
+static const char *np_get_device_id(void) {
+    if (g_device_id[0]) return g_device_id;
+    char buf[64] = {0};
+    bool loaded = false;
+    if (!np_data_fs_safe()) {
+        if (helper_read_np_file(".device_id", buf, sizeof(buf))) loaded = true;
+    } else {
+        FILE *f = fopen(NP_DATA_DIR "/.device_id", "rb");
+        if (f) {
+            size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+            fclose(f);
+            buf[n] = '\0';
+            loaded = (n >= 8);
+        }
+    }
+    if (loaded) {
+        size_t j = 0;
+        for (size_t i = 0; buf[i] && j + 1 < sizeof(g_device_id); i++) {
+            unsigned char c = (unsigned char)buf[i];
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_')
+                g_device_id[j++] = (char)c;
+        }
+        g_device_id[j] = '\0';
+    }
+    if (!g_device_id[0]) {
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        uint64_t a = ((uint64_t)ts.tv_sec * 6364136223846793005ULL) ^ ((uint64_t)ts.tv_nsec << 17) ^ ((uint64_t)(uintptr_t)&g_device_id);
+        uint64_t b = a ^ ((uint64_t)getpid() * 1442695040888963407ULL) ^ 0x9E3779B97F4A7C15ULL;
+        a ^= a >> 33; a *= 0xff51afd7ed558ccdULL; a ^= a >> 33;
+        b ^= b >> 33; b *= 0xc4ceb9fe1a85ec53ULL; b ^= b >> 33;
+        snprintf(g_device_id, sizeof(g_device_id), "PS5-%08X%08X", (unsigned)(a & 0xFFFFFFFFu), (unsigned)(b & 0xFFFFFFFFu));
+        if (!np_data_fs_safe()) {
+            (void)helper_write_np_file(".device_id", g_device_id);
+        } else {
+            ensure_dirs();
+            FILE *f = fopen(NP_DATA_DIR "/.device_id", "wb");
+            if (f) { fputs(g_device_id, f); fclose(f); }
+        }
+    }
+    return g_device_id;
+}
 
 static int np_http2_create_req_auth(int tmpl_id, const char *method, const char *url, uint64_t clen) {
     int req = sceHttp2CreateRequestWithURL(tmpl_id, method, url, clen);
@@ -95,6 +143,7 @@ static int np_http2_create_req_auth(int tmpl_id, const char *method, const char 
         }
         if (g_vip_header_val[0]) {
             (void)sceHttp2AddRequestHeader(req, "X-NextPort-Vip", g_vip_header_val, 0);
+            (void)sceHttp2AddRequestHeader(req, "X-NextPort-Device", np_get_device_id(), 0);
         }
     }
     return req;
@@ -4377,8 +4426,9 @@ bool np_verify_vip_key(NpApp *app, const char *code) {
     }
     enc[j] = '\0';
     if (!enc[0]) return false;
-    char url[320];
-    snprintf(url, sizeof(url), "https://nextport-dl.a-fzc17.workers.dev/vip-check?v=2&code=%s", enc);
+    char url[384];
+    snprintf(url, sizeof(url), "https://nextport-dl.a-fzc17.workers.dev/vip-check?v=2&code=%s&dev=%s",
+             enc, np_get_device_id());
     uint8_t *buf = NULL;
     size_t len = 0;
     int status = 0;

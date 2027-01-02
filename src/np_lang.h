@@ -1342,77 +1342,77 @@ static const NpLangVip k_lang_vip[NP_LANG_STR_COUNT] = {
     { "VIP (€5/mo): Ultra-Fast Priority Downloads, Early Access to new PS5 ports, Game Polls & Hall of Fame!",
       "Support on Ko-fi", "★ VIP Supporter  •  €5 / Month", "Enter VIP Email / Code",
       "★ VIP Access — Enter Ko-fi Email or NP-XXXXXX Code", "Clear", "Verify VIP", "Cancel",
-      "VIP membership cleared", "VIP expired — renew on Ko-fi", "Max 2 PS5 consoles reached", "Invalid Ko-fi email or VIP code" },
+      "VIP membership cleared", "VIP expired — renew on Ko-fi", "VIP already linked to another PS5 (1 max)", "Invalid Ko-fi email or VIP code" },
     /* 1 -> DE */
     { "VIP (€5/Monat): Ultraschnelle Downloads, Early Access für neue PS5-Ports, Umfragen & Hall of Fame!",
       "Auf Ko-fi unterstützen", "★ VIP-Unterstützer • €5 / Monat", "VIP E-Mail / Code",
       "★ VIP-Zugang — Ko-fi E-Mail oder NP-XXXXXX eingeben", "Leeren", "VIP prüfen", "Abbrechen",
-      "VIP-Mitgliedschaft gelöscht", "VIP abgelaufen — auf Ko-fi erneuern", "Max. 2 PS5-Konsolen erreicht", "Ungültige E-Mail oder VIP-Code" },
+      "VIP-Mitgliedschaft gelöscht", "VIP abgelaufen — auf Ko-fi erneuern", "VIP bereits mit einer anderen PS5 verknüpft (max. 1)", "Ungültige E-Mail oder VIP-Code" },
     /* 2 -> ES */
     { "VIP (€5/mes): ¡Descargas ultrarrápidas, acceso anticipado a nuevos ports de PS5, votaciones y Hall of Fame!",
       "Apoyar en Ko-fi", "★ Miembro VIP  •  €5 / Mes", "Introducir Email / Código VIP",
       "★ Acceso VIP — Introduce tu email de Ko-fi o código NP-XXXXXX", "Borrar", "Verificar VIP", "Cancelar",
-      "Membresía VIP borrada", "VIP expirado — renueva en Ko-fi", "Máximo 2 consolas PS5 alcanzado", "Email de Ko-fi o código inválido" },
+      "Membresía VIP borrada", "VIP expirado — renueva en Ko-fi", "VIP ya vinculado a otra PS5 (máx. 1)", "Email de Ko-fi o código inválido" },
     /* 3 -> FR */
     { "VIP (5 €/mois) : Téléchargements ultra-rapides, accès anticipé aux nouveaux ports PS5, sondages & Hall of Fame !",
       "Soutenir sur Ko-fi", "★ Membre VIP  •  5 € / Mois", "Email Ko-fi / Code VIP",
       "★ Accès VIP — Entrez votre email Ko-fi ou code NP-XXXXXX", "Effacer", "Vérifier VIP", "Annuler",
-      "Accès VIP effacé", "VIP expiré — renouvelez sur Ko-fi", "Limite de 2 consoles PS5 atteinte", "Email Ko-fi ou code VIP invalide" },
+      "Accès VIP effacé", "VIP expiré — renouvelez sur Ko-fi", "VIP déjà lié à une autre PS5 (1 max)", "Email Ko-fi ou code VIP invalide" },
     /* 4 -> IT */
     { "VIP (€5/mese): Download ultraveloci, accesso anticipato ai nuovi port PS5, sondaggi e Hall of Fame!",
       "Supporta su Ko-fi", "★ Supporter VIP • €5 / Mese", "Email Ko-fi / Codice VIP",
       "★ Accesso VIP — Inserisci email Ko-fi o codice NP-XXXXXX", "Pulisci", "Verifica VIP", "Annulla",
-      "Abbonamento VIP rimosso", "VIP scaduto — rinnova su Ko-fi", "Limite di 2 console PS5 raggiunto", "Email Ko-fi o codice non valido" },
+      "Abbonamento VIP rimosso", "VIP scaduto — rinnova su Ko-fi", "VIP già collegato a un'altra PS5 (max 1)", "Email Ko-fi o codice non valido" },
     /* 5 -> NL */
     { "VIP (€5/mnd): Ultrasnelle downloads, vroege toegang tot nieuwe PS5-ports, polls & Hall of Fame!",
       "Steun op Ko-fi", "★ VIP Supporter • €5 / Maand", "VIP E-mail / Code",
       "★ VIP Toegang — Voer Ko-fi e-mail of NP-XXXXXX code in", "Wissen", "VIP testen", "Annuleren",
-      "VIP-lidmaatschap gewist", "VIP verlopen — verleng op Ko-fi", "Max. 2 PS5-consoles bereikt", "Ongeldige e-mail of VIP-code" },
+      "VIP-lidmaatschap gewist", "VIP verlopen — verleng op Ko-fi", "VIP al gekoppeld aan een andere PS5 (max. 1)", "Ongeldige e-mail of VIP-code" },
     /* 6 -> PL */
     { "VIP (€5/mies.): Ultraszybkie pobieranie, wczesny dostęp do nowych portów PS5, ankiety i Hall of Fame!",
       "Wesprzyj na Ko-fi", "★ VIP Supporter • €5 / Mies.", "E-mail Ko-fi / Kod VIP",
       "★ Dostęp VIP — Wpisz e-mail Ko-fi lub kod NP-XXXXXX", "Wyczyść", "Sprawdź VIP", "Anuluj",
-      "Usunięto członkostwo VIP", "VIP wygasł — odnów na Ko-fi", "Osiągnięto limit 2 konsol PS5", "Nieprawidłowy e-mail lub kod VIP" },
+      "Usunięto członkostwo VIP", "VIP wygasł — odnów na Ko-fi", "VIP jest już przypisany do innej PS5 (maks. 1)", "Nieprawidłowy e-mail lub kod VIP" },
     /* 7 -> PT-PT */
     { "VIP (€5/mês): Downloads ultrarrápidos, acesso antecipado a novos ports PS5, votações e Hall of Fame!",
       "Apoiar no Ko-fi", "★ Apoiante VIP • €5 / Mês", "Email Ko-fi / Código VIP",
       "★ Acesso VIP — Introduza o email Ko-fi ou código NP-XXXXXX", "Limpar", "Verificar VIP", "Cancelar",
-      "Acesso VIP removido", "VIP expirado — renove no Ko-fi", "Limite de 2 consolas PS5 atingido", "Email Ko-fi ou código inválido" },
+      "Acesso VIP removido", "VIP expirado — renove no Ko-fi", "VIP já associado a outra PS5 (máx. 1)", "Email Ko-fi ou código inválido" },
     /* 8 -> PT-BR */
     { "VIP (€5/mês): Downloads ultrarrápidos, acesso antecipado a novos ports PS5, enquetes e Hall of Fame!",
       "Apoiar no Ko-fi", "★ Apoiador VIP • €5 / Mês", "Email Ko-fi / Código VIP",
       "★ Acesso VIP — Digite seu email Ko-fi ou código NP-XXXXXX", "Limpar", "Verificar VIP", "Cancelar",
-      "Assinatura VIP removida", "VIP expirado — renove no Ko-fi", "Limite de 2 consoles PS5 atingido", "Email Ko-fi ou código inválido" },
+      "Assinatura VIP removida", "VIP expirado — renove no Ko-fi", "VIP já vinculado a outro PS5 (máx. 1)", "Email Ko-fi ou código inválido" },
     /* 9 -> RU */
     { "VIP (€5/мес): Максимальная скорость загрузки, ранний доступ к новым портам PS5, опросы и Зал славы!",
       "Поддержать на Ko-fi", "★ VIP-поддержка • €5 / Мес", "Email Ko-fi / Код VIP",
       "★ VIP-доступ — Введите email Ko-fi или код NP-XXXXXX", "Очистить", "Проверить", "Отмена",
-      "VIP-подписка очищена", "VIP истёк — продлите на Ko-fi", "Достигнут лимит 2 консолей PS5", "Неверный email или код VIP" },
+      "VIP-подписка очищена", "VIP истёк — продлите на Ko-fi", "VIP уже привязан к другой PS5 (макс. 1)", "Неверный email или код VIP" },
     /* 10 -> TR */
     { "VIP (€5/ay): Ultra hızlı indirmeler, yeni PS5 portlarına erken erişim, anketler ve Onur Listesi!",
       "Ko-fi'de Destekle", "★ VIP Destekçi • €5 / Ay", "Ko-fi E-posta / VIP Kod",
       "★ VIP Erişim — Ko-fi E-postası veya NP-XXXXXX Kodu Girin", "Temizle", "VIP Doğrula", "İptal",
-      "VIP üyeliği temizlendi", "VIP süresi doldu — Ko-fi'den yenileyin", "Maks. 2 PS5 konsol sınırına ulaşıldı", "Geçersiz Ko-fi e-postası veya VIP kodu" },
+      "VIP üyeliği temizlendi", "VIP süresi doldu — Ko-fi'den yenileyin", "VIP başka bir PS5'e bağlı (en fazla 1)", "Geçersiz Ko-fi e-postası veya VIP kodu" },
     /* 11 -> AR */
     { "اشتراك VIP (€5/شهر): تحميل فائق السرعة، وصول مبكر للألعاب الجديدة، تصويت الألعاب، واسمك في لوحة الشرف!",
       "ادعمنا على Ko-fi", "★ VIP شهري  •  €5 / شهر", "تفعيل VIP",
       "★ تفعيل VIP — أدخل إيميل Ko-fi أو كود NP-XXXXXX", "مسح", "تفعيل VIP", "إلغاء",
-      "تم مسح عضوية VIP", "انتهت صلاحية VIP — جدّد عبر Ko-fi", "تم الوصول للحد الأقصى للأجهزة (جهازان PS5)", "إيميل أو كود VIP غير صحيح" },
+      "تم مسح عضوية VIP", "انتهت صلاحية VIP — جدّد عبر Ko-fi", "كود VIP مرتبط بجهاز PS5 آخر (جهاز واحد فقط)", "إيميل أو كود VIP غير صحيح" },
     /* 12 -> FA */
     { "اشتراک VIP (€5/ماه): دانلود فوق‌سریع، دسترسی زودهنگام به پورت‌های جدید PS5، رأی‌گیری و تالار افتخار!",
       "حمایت در Ko-fi", "★ اشتراک VIP • €5 / ماه", "فعال‌سازی VIP",
       "★ دسترسی VIP — ایمیل Ko-fi یا کد NP-XXXXXX را وارد کنید", "پاک کردن", "تأیید VIP", "لغو",
-      "اشتراک VIP پاک شد", "اشتراک VIP منقضی شد — در Ko-fi تمدید کنید", "حداکثر ۲ کنسول PS5 مجاز است", "ایمیل Ko-fi یا کد VIP نامعتبر است" },
+      "اشتراک VIP پاک شد", "اشتراک VIP منقضی شد — در Ko-fi تمدید کنید", "کد VIP به یک PS5 دیگر متصل است (حداکثر ۱ دستگاه)", "ایمیل Ko-fi یا کد VIP نامعتبر است" },
     /* 13 -> ID */
     { "VIP (€5/bln): Unduhan Super Cepat, Akses Awal ke port PS5 baru, Polling Game & Hall of Fame!",
       "Dukung di Ko-fi", "★ Supporter VIP • €5 / Bln", "Email Ko-fi / Kode VIP",
       "★ Akses VIP — Masukkan Email Ko-fi atau Kode NP-XXXXXX", "Hapus", "Verifikasi", "Batal",
-      "Keanggotaan VIP dihapus", "VIP kedaluwarsa — perpanjang di Ko-fi", "Batas maks 2 konsol PS5 tercapai", "Email Ko-fi atau kode VIP tidak valid" },
+      "Keanggotaan VIP dihapus", "VIP kedaluwarsa — perpanjang di Ko-fi", "VIP sudah terhubung ke PS5 lain (maks. 1)", "Email Ko-fi atau kode VIP tidak valid" },
     /* 14 -> UR */
     { "VIP (€5/ماہ): تیز ترین ڈاؤن لوڈ، نئی PS5 گیمز تک ارلی ایکسیس، گیم پولز اور ہال آف فیم!",
       "Ko-fi پر سپورٹ کریں", "★ VIP سپورٹر • €5 / ماہ", "VIP فعال کریں",
       "★ VIP رسائی — Ko-fi ای میل یا NP-XXXXXX کوڈ درج کریں", "صاف کریں", "تصدیق کریں", "منسوخ",
-      "VIP رکنیت صاف کر دی گئی", "VIP ختم ہو گیا — Ko-fi پر تجدید کریں", "زیادہ سے زیادہ 2 PS5 کنسولز کی حد پوری", "غلط Ko-fi ای میل یا VIP کوڈ" }
+      "VIP رکنیت صاف کر دی گئی", "VIP ختم ہو گیا — Ko-fi پر تجدید کریں", "VIP پہلے سے دوسرے PS5 سے منسلک ہے (صرف 1 کنسول)", "غلط Ko-fi ای میل یا VIP کوڈ" }
 };
 
 static inline const NpLangVip *np_lang_vip_get(int choice, int ps5_sys_lang) {
