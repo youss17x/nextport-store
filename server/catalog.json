@@ -12,7 +12,7 @@
       "size_bytes": 25927767460,
       "features": "PS5 Edition by youss17x | Full DualSense Support & Native PS5 UI | Up to 4K 60 FPS + Arabic",
       "description": "The Legend of Zelda: Ocarina of Time ported natively to PS5 with up to 4K 60 FPS gameplay, Hyrule Emerald & Gold PS5 menu (OPTIONS + Touchpad), full Arabic UI, DualSense adaptive triggers, haptics, speaker chimes, and heart-reactive lightbar.",
-      "changelog": "PS5 Native Port (Up to 4K 60 FPS) | Press OPTIONS + Touchpad to open PS5 Settings Menu | Full DualSense: Haptics, Triggers, Speaker, Gyro & Lightbar | Complete Arabic & English PS5 UI + DualSense Icons | Press Triangle (Add-ons) for Pre-Compiled Shader Cache",
+      "changelog": "PS5 Native Port (Up to 4K 60 FPS) | Press OPTIONS + Touchpad to open PS5 Settings Menu | Full DualSense: Haptics, Triggers, Speaker, Gyro & Lightbar | Complete Arabic & English PS5 UI + DualSense Icons | Press Triangle (Add-ons) for Shader Cache & Arabic Translation",
       "pkg_url": "https://nextport-dl.a-fzc17.workers.dev/The%20Legend%20of%20Zelda%20Ocarina%20of%20Time%20-%20PPSA13025%20-%20v1.0.0.pkg",
       "icon_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13025_icon.jpg",
       "bg_url": "https://cdn.jsdelivr.net/gh/youss17x/nextport-store@main/server/artwork/PPSA13025_bg.jpg",
@@ -25,9 +25,20 @@
           "format": "npak",
           "version": "1.0",
           "size": "2.46 GB",
-          "description": "Full 9.1 GB pre-compiled PS5 shader cache & prompts compressed to 2.46 GB — extracts directly to /data/oot_ps5/cache to skip the 20-minute first-boot build (Requires NextPort Store v1.1.4+)",
+          "description": "Full 9.1 GB pre-compiled PS5 shader cache compressed to 2.46 GB",
           "url": "https://nextport-dl.a-fzc17.workers.dev/Zelda_OOT_ShaderCache.npak",
           "install_dir": "/data/oot_ps5/cache"
+        },
+        {
+          "id": "zelda_arabic",
+          "name": "Arabic Translation by Hesham (التعريب الكامل)",
+          "type": "Arabic",
+          "format": "pkg",
+          "version": "1.1",
+          "size": "510 MB",
+          "description": "Full Arabic menus, dialogues & 4K logo with PS5 DualSense icons",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/ADDON_ZELDA_ARABIC.pkg",
+          "install_dir": ""
         }
       ]
     },
@@ -53,24 +64,530 @@
         {
           "id": "spfl27_base_game",
           "name": "SP Football Life 2027 — Full Base Game + Online",
-          "type": "Game",
+          "type": "Base Game",
           "format": "npak",
           "version": "2027",
           "size": "28.12 GB",
-          "description": "Complete SP Football Life 2027 base game + Sider + 11 default stadiums + NobkOnline ready — streams directly into /data/spfl27/game/SP Football Life 2027 (zero temp file!)",
+          "description": "Complete SP Football Life 2027 + Sider + 11 stadiums + Online",
           "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Game.npak",
           "install_dir": "/data/spfl27/game/SP Football Life 2027"
         },
         {
           "id": "pes2021_base_game",
           "name": "eFootball PES 2021 — Full Base Game (Data Pack 7.0)",
-          "type": "Game",
+          "type": "Base Game",
           "format": "npak",
           "version": "7.0",
           "size": "40.96 GB",
-          "description": "Complete eFootball PES 2021 (Data Pack 7.0 + all 15 commentary languages) — streams directly into /data/spfl27/game/eFootball PES 2021 (zero temp file!)",
+          "description": "Complete eFootball PES 2021 (Data Pack 7.0 + 15 commentaries)",
           "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_PES2021_Game.npak",
           "install_dir": "/data/spfl27/game/eFootball PES 2021"
+        },
+        {
+          "id": "spfl27_comm_ara",
+          "name": "Arabic Commentary (Fahad Alotaibi)",
+          "type": "Commentary",
+          "format": "npak",
+          "version": "10.0",
+          "description": "Official SmokePatch v10 Arabic commentary for FL 27.",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Comm_ara_v10.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027",
+          "size": "883 MB"
+        },
+        {
+          "id": "spfl27_comm_fra",
+          "name": "French Commentary (G. Margotton)",
+          "type": "Commentary",
+          "format": "npak",
+          "version": "10.0",
+          "description": "Official SmokePatch v10 French commentary for FL 27.",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Comm_fra_v10.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027",
+          "size": "796 MB"
+        },
+        {
+          "id": "spfl27_comm_spa",
+          "name": "Spanish Commentary — Spain",
+          "type": "Commentary",
+          "format": "npak",
+          "version": "10.0",
+          "description": "Official SmokePatch v10 Spanish (Spain) commentary.",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Comm_spa_v10.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027",
+          "size": "1.42 GB"
+        },
+        {
+          "id": "spfl27_comm_bra",
+          "name": "Brazilian Portuguese Commentary",
+          "type": "Commentary",
+          "format": "npak",
+          "version": "10.0",
+          "description": "Official SmokePatch v10 Brazilian commentary (M. Leite).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Comm_bra_v10.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027",
+          "size": "1.21 GB"
+        },
+        {
+          "id": "spfl27_comm_eng",
+          "name": "English Commentary v10 (Peter Drury)",
+          "type": "Commentary",
+          "format": "npak",
+          "version": "10.0",
+          "description": "Updated SmokePatch v10 English commentary for FL 27.",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Comm_eng_v10.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027",
+          "size": "1.15 GB"
+        },
+        {
+          "id": "spfl27_comm_ita",
+          "name": "Italian Commentary (Fabio Caressa)",
+          "type": "Commentary",
+          "format": "npak",
+          "version": "10.0",
+          "description": "Official SmokePatch v10 Italian commentary for FL 27.",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Comm_ita_v10.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027",
+          "size": "1.08 GB"
+        },
+        {
+          "id": "spfl27_comm_ger",
+          "name": "German Commentary (Marco Hagemann)",
+          "type": "Commentary",
+          "format": "npak",
+          "version": "10.0",
+          "description": "Official SmokePatch v10 German commentary for FL 27.",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Comm_ger_v10.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027",
+          "size": "1.01 GB"
+        },
+        {
+          "id": "spfl27_comm_tur",
+          "name": "Turkish Commentary (Gokhan Abdik)",
+          "type": "Commentary",
+          "format": "npak",
+          "version": "10.0",
+          "description": "New SmokePatch v10 Turkish commentary for FL 27.",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Comm_tur_v10.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027",
+          "size": "561 MB"
+        },
+        {
+          "id": "spfl27_comm_ags",
+          "name": "Argentinian Spanish Commentary",
+          "type": "Commentary",
+          "format": "npak",
+          "version": "10.0",
+          "description": "Official SmokePatch v10 Argentinian commentary.",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Comm_ags_v10.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027",
+          "size": "895 MB"
+        },
+        {
+          "id": "spfl27_comm_mex",
+          "name": "Mexican Spanish Commentary",
+          "type": "Commentary",
+          "format": "npak",
+          "version": "10.0",
+          "description": "Official SmokePatch v10 Mexican commentary for FL 27.",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Comm_mex_v10.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027",
+          "size": "1.02 GB"
+        },
+        {
+          "id": "spfl27_comm_por",
+          "name": "Portuguese Commentary — Portugal",
+          "type": "Commentary",
+          "format": "npak",
+          "version": "10.0",
+          "description": "Official SmokePatch v10 European Portuguese commentary.",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Comm_por_v10.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027",
+          "size": "761 MB"
+        },
+        {
+          "id": "spfl27_comm_chl",
+          "name": "Chilean Spanish Commentary",
+          "type": "Commentary",
+          "format": "npak",
+          "version": "10.0",
+          "description": "Official SmokePatch v10 Chilean Spanish commentary.",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Comm_chl_v10.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027",
+          "size": "516 MB"
+        },
+        {
+          "id": "spfl27_comm_gre",
+          "name": "Greek Commentary (C. Sotirakopoulos)",
+          "type": "Commentary",
+          "format": "npak",
+          "version": "10.0",
+          "description": "Official SmokePatch v10 Greek commentary for FL 27.",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Comm_gre_v10.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027",
+          "size": "822 MB"
+        },
+        {
+          "id": "spfl27_comm_jpn",
+          "name": "Japanese Commentary (Jon Kabira)",
+          "type": "Commentary",
+          "format": "npak",
+          "version": "10.0",
+          "description": "Official SmokePatch v10 Japanese commentary for FL 27.",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Comm_jpn_v10.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027",
+          "size": "1.46 GB"
+        },
+        {
+          "id": "spfl27_comm_kor",
+          "name": "Korean Commentary (Junil So)",
+          "type": "Commentary",
+          "format": "npak",
+          "version": "10.0",
+          "description": "Official SmokePatch v10 Korean commentary for FL 27.",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Comm_kor_v10.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027",
+          "size": "700 MB"
+        },
+        {
+          "id": "spfl27_comm_man",
+          "name": "Mandarin Chinese Commentary",
+          "type": "Commentary",
+          "format": "npak",
+          "version": "10.0",
+          "description": "Official SmokePatch v10 Mandarin commentary for FL 27.",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Comm_man_v10.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027",
+          "size": "691 MB"
+        },
+        {
+          "id": "spfl27_comm_can",
+          "name": "Cantonese Chinese Commentary",
+          "type": "Commentary",
+          "format": "npak",
+          "version": "10.0",
+          "description": "Official SmokePatch v10 Cantonese commentary for FL 27.",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Comm_can_v10.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027",
+          "size": "816 MB"
+        },
+        {
+          "id": "spfl27_stadiums_england",
+          "name": "England Stadiums Pack (39 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "7.80 GB",
+          "description": "Official SmokePatch 39 English stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_England_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_spain",
+          "name": "Spain Stadiums Pack (37 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "5.82 GB",
+          "description": "Official SmokePatch 37 Spanish stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Spain_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_italy",
+          "name": "Italy Stadiums Pack (35 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "6.35 GB",
+          "description": "Official SmokePatch 35 Italian stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Italy_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_france",
+          "name": "France Stadiums Pack (36 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "7.13 GB",
+          "description": "Official SmokePatch 36 French stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_France_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_germany",
+          "name": "Germany Stadiums Pack (23 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "4.26 GB",
+          "description": "Official SmokePatch 23 German stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Germany_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_portugal",
+          "name": "Portugal Stadiums Pack (17 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "3.13 GB",
+          "description": "Official SmokePatch 17 Portuguese stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Portugal_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_netherlands",
+          "name": "Netherlands Stadiums Pack (19 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "2.94 GB",
+          "description": "Official SmokePatch 19 Dutch stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Netherlands_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_turkey",
+          "name": "Turkey Stadiums Pack (19 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "2.39 GB",
+          "description": "Official SmokePatch 19 Turkish stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Turkey_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_russia",
+          "name": "Russia Stadiums Pack (14 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "2.34 GB",
+          "description": "Official SmokePatch 14 Russian stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Russia_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_scotland",
+          "name": "Scotland Stadiums Pack (15 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "2.43 GB",
+          "description": "Official SmokePatch 15 Scottish stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Scotland_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_belgium",
+          "name": "Belgium Stadiums Pack (15 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "2.19 GB",
+          "description": "Official SmokePatch 15 Belgian stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Belgium_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_greece",
+          "name": "Greece Stadiums Pack (12 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "1.59 GB",
+          "description": "Official SmokePatch 12 Greek stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Greece_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_denmark",
+          "name": "Denmark Stadiums Pack (14 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "2.00 GB",
+          "description": "Official SmokePatch 14 Danish stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Denmark_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_othereurope",
+          "name": "Other European Stadiums Pack (30 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "4.90 GB",
+          "description": "Official SmokePatch 30 European stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_OtherEurope_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_ksa",
+          "name": "Saudi Arabia (KSA) Stadiums (7 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "1.08 GB",
+          "description": "Official SmokePatch 7 Saudi Pro League stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_KSA_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_brazil",
+          "name": "Brazil Stadiums Pack (34 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "7.33 GB",
+          "description": "Official SmokePatch 34 Brazilian stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Brazil_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_argentina",
+          "name": "Argentina Stadiums Pack (28 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "4.14 GB",
+          "description": "Official SmokePatch 28 Argentinian stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Argentina_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_usa",
+          "name": "USA & Canada Stadiums Pack (28 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "3.51 GB",
+          "description": "Official SmokePatch 28 MLS/North America stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_USA_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_colombia",
+          "name": "Colombia Stadiums Pack (17 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "2.81 GB",
+          "description": "Official SmokePatch 17 Colombian stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Colombia_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_chile",
+          "name": "Chile Stadiums Pack (16 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "1.92 GB",
+          "description": "Official SmokePatch 16 Chilean stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Chile_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_otheramerica",
+          "name": "Other Americas Stadiums Pack (18 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "2.61 GB",
+          "description": "Official SmokePatch 18 Americas stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_OtherAmerica_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_japan",
+          "name": "Japan Stadiums Pack (17 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "2.38 GB",
+          "description": "Official SmokePatch 17 Japanese stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Japan_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_china",
+          "name": "China Stadiums Pack (11 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "1.36 GB",
+          "description": "Official SmokePatch 11 Chinese stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_China_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_otherasia",
+          "name": "Other Asia Stadiums Pack (12 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "2.24 GB",
+          "description": "Official SmokePatch 12 Asian stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_OtherAsia_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_stadiums_othernational",
+          "name": "World National Stadiums Pack (75 Stadiums)",
+          "type": "Stadiums",
+          "format": "npak",
+          "version": "1.0",
+          "size": "10.31 GB",
+          "description": "Official SmokePatch 75 international stadiums (auto-mapped!).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_OtherNational_Stadiums.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/SiderAddons/content/stadiums"
+        },
+        {
+          "id": "spfl27_real_faces_p1",
+          "name": "Real Faces Pack — Part 1 (fa1-fa4)",
+          "type": "Faces",
+          "format": "npak",
+          "version": "5.0",
+          "size": "24.89 GB",
+          "description": "Official SmokePatch FL26/27 Real Faces Part 1 (fa1-fa4). Install both parts!",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_RealFaces_Part1.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/download"
+        },
+        {
+          "id": "spfl27_real_faces_p2",
+          "name": "Real Faces Pack — Part 2 (fa5-fa8 + Upd 4 & 5)",
+          "type": "Faces",
+          "format": "npak",
+          "version": "5.0",
+          "size": "20.20 GB",
+          "description": "Official SmokePatch FL26/27 Real Faces Part 2 + Updates 4 & 5 (fa5-fa8).",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_RealFaces_Part2.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/download"
+        },
+        {
+          "id": "spfl27_bgm_collection",
+          "name": "Official BGM Collection (8 Soundtracks)",
+          "type": "Mods",
+          "format": "npak",
+          "version": "1.0",
+          "size": "1.08 GB",
+          "description": "All 8 official SmokePatch BGM packs (FL26/25/24v2/24/23/Execo/Trapped/Wicked). Switch in FL27 Switcher!",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_BGM_Collection.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027/bgm_packs"
+        },
+        {
+          "id": "spfl27_mod_ultimate_pack",
+          "name": "Ultimate Immersion Pack (Adboards+Chants+Turf+8 Lua)",
+          "type": "Mods",
+          "format": "npak",
+          "version": "2027.1",
+          "size": "16.51 GB",
+          "description": "LED Adboards 26/27 + Preds Chants V8 + 3D Turf + Movement 2.0 + Dynamic Cam + ML Transfers & more!",
+          "url": "https://nextport-dl.a-fzc17.workers.dev/SPFL27_Mod_Ultimate_Pack.npak",
+          "install_dir": "/data/spfl27/game/SP Football Life 2027"
         }
       ]
     },
@@ -126,7 +643,7 @@
           "format": "pkg",
           "version": "1.1",
           "size": "155 MB",
-          "description": "Full Arabic menus & subtitles with DualSense icons preserved (set Subtitles to English in Options)",
+          "description": "Full Arabic menus & subtitles with DualSense icons preserved",
           "url": "https://nextport-dl.a-fzc17.workers.dev/ADDON_POPFS_ARABIC.pkg",
           "install_dir": ""
         }
@@ -286,5 +803,10 @@
       "data_dir": "quantumbreak"
     }
   ],
-  "banner": "ALL-IN-ONE UPDATE: All 10 PS5 Ports now include full FW 3.00-14.42 support & latest fixes in 1 PKG (no separate patches needed)!  •  ALREADY INSTALLED & NOT LAUNCHING? Go to Library -> Select Game -> Press Triangle (Manage) -> Full Clean, then reinstall the new All-in-One PKG!  •  FL 27 & PES 21 Add-ons LIVE  •  Coming Soon: PES 6, The Saboteur & Quantum Break  •  Join t.me/NextPortPS5"
+  "banner": "ALL-IN-ONE UPDATE: All 10 PS5 Ports now include full FW 3.00-14.42 support & latest fixes in 1 PKG (no separate patches needed)!  •  ALREADY INSTALLED & NOT LAUNCHING? Go to Library -> Select Game -> Press Triangle (Manage) -> Full Clean, then reinstall the new All-in-One PKG!  •  FL 27 & PES 21 Add-ons LIVE  •  Coming Soon: PES 6, The Saboteur & Quantum Break  •  Join t.me/NextPortPS5",
+  "supporters": [
+    "Qais Alajam",
+    "Mohammed Ridha",
+    "Sem0s"
+  ]
 }

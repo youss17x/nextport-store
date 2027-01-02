@@ -36,7 +36,7 @@ typedef struct {
     int h;
 } NpImage;
 
-#define NP_MAX_MODS 8
+#define NP_MAX_MODS 48
 #define NP_MAX_PATCHES 8
 
 typedef struct {
@@ -225,8 +225,14 @@ typedef struct {
     NpBgftTrack bgft_tracks[NP_MAX_BGFT_TRACK];
     int         bgft_track_count;
 
-    /* Remote announcement banner from catalog.json */
+    /* Remote announcement banner & dynamic Hall of Fame supporters from catalog.json */
     char     banner[256];
+    char     supporters[24][40];
+    int      supporter_count;
+
+    /* VIP Early Access Key (verified live against Cloudflare /vip-check) */
+    char     vip_key[64];
+    bool     vip_active;
 
     /* Network diagnostics state (Settings -> Square Test Connection) */
     NpNetDiag net_diag;
@@ -240,6 +246,7 @@ typedef struct {
 
     /* Mods & Add-ons modal state */
     int          mod_sel;
+    int          mod_cat;
     volatile int mod_busy;
     char         mod_status[160];
 

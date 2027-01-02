@@ -466,6 +466,7 @@ static bool np_bgft_helper_jailbreak_self(void) {
     return g_self_jb_ok != 0;
 }
 
+#if 0
 static void init_optional_appinst(void) {
     /* SCE_SYSMODULE_INTERNAL_APPINSTUTIL = 0x80000014 */
     g_appinst_sys_rc = sceSysmoduleLoadModuleInternal(0x80000014u);
@@ -554,6 +555,7 @@ static void init_optional_bgft(void) {
         }
     }
 }
+#endif
 
 bool np_net_init(void) {
     /* Load PS5 SSL/HTTP2 sysmodules BEFORE unsandboxing rootvnode,
@@ -572,8 +574,10 @@ bool np_net_init(void) {
         strcpy(g_appinst_src, "helper_elf");
         strcpy(g_bgft_src, "helper_elf");
     } else {
-        init_optional_appinst();
-        init_optional_bgft();
+        /* Never load privileged libSceAppInstUtil / libSceBgft inside a sandboxed app:
+         * on FW 13.xx+ that causes an immediate CE-108255-1 crash if elfldr isn't running! */
+        strcpy(g_appinst_src, "no_helper");
+        strcpy(g_bgft_src, "no_helper");
     }
 
     g_ssl_ctx = p_ssl_init(4 * 1024 * 1024);
@@ -1423,7 +1427,10 @@ static void url_encode_form(const char *src, char *dst, size_t dst_cap) {
  * Fetches signed HF CDN URL in ONE Worker request (?resolve=1), registers it in
  * np_bgft_helper.elf's persistent mbedTLS 3.6.7 Range proxy (127.0.0.1:12825), and returns
  * the local proxy URL so PS5 BGFT streams directly from AWS/HF CDN even if app is closed! */
+static int g_last_resolve_http_status = 0;
+
 static bool np_try_worker_local_proxy(const char *pkg_url, char *out_local_url, size_t out_cap) {
+    g_last_resolve_http_status = 0;
     if (!pkg_url || !strstr(pkg_url, NP_WORKER_HOST)) return false;
     if (!np_bgft_helper_ensure_started()) return false;
 
@@ -1434,7 +1441,9 @@ static bool np_try_worker_local_proxy(const char *pkg_url, char *out_local_url, 
     uint8_t *buf = NULL;
     size_t len = 0;
     int status = 0;
-    if (!np_http_get_mem(res_url, &buf, &len, &status) || !buf || status != 200 || len < 20) {
+    bool got = np_http_get_mem(res_url, &buf, &len, &status);
+    g_last_resolve_http_status = (status > 0) ? status : -1;
+    if (!got || !buf || status != 200 || len < 20) {
         free(buf);
         return false;
     }
@@ -2420,6 +2429,14 @@ static bool np_dpi_install_url(const char *pkg_url, const char *display_title,
     if (np_try_worker_local_proxy(pkg_url, dpi_target, sizeof(dpi_target))) {
         /* Resolved via 1 Cloudflare Worker call -> streaming directly from HF CDN through helper proxy! */
     } else {
+        if (g_last_resolve_http_status == 503) {
+            snprintf(err_buf, err_cap, "Server maintenance — downloads temporarily paused");
+            return false;
+        }
+        if (g_last_resolve_http_status == -1) {
+            snprintf(err_buf, err_cap, "No internet connection — check PS5 network");
+            return false;
+        }
         char resolved[NP_MAX_URL];
         char cookie[192];
         if (!np_resolve_pkg_url(pkg_url, resolved, sizeof(resolved), cookie, sizeof(cookie))) {
@@ -2546,6 +2563,9 @@ static bool np_dpi_install_url(const char *pkg_url, const char *display_title,
     }
     if (err_buf && strstr(err_buf, "80b21605") != NULL) {
         snprintf(err_buf, err_cap, "Already installed on PS5!");
+        return false;
+    }
+    if (err_buf && strncmp(err_buf, "BGFT Helper:", 12) == 0) {
         return false;
     }
 
@@ -3965,6 +3985,30 @@ static void parse_catalog_json(NpApp *app, const char *json) {
     app->banner[0] = '\0';
     json_get_str(json, end, "banner", app->banner, sizeof(app->banner));
 
+    app->supporter_count = 0;
+    const char *sarr = strstr(json, "\"supporters\"");
+    if (sarr) {
+        const char *lb = strchr(sarr, '[');
+        const char *rb = lb ? strchr(lb, ']') : NULL;
+        if (lb && rb) {
+            const char *p = lb + 1;
+            while (p < rb && app->supporter_count < 24) {
+                const char *q1 = strchr(p, '"');
+                if (!q1 || q1 >= rb) break;
+                const char *q2 = strchr(q1 + 1, '"');
+                if (!q2 || q2 >= rb) break;
+                size_t n = (size_t)(q2 - (q1 + 1));
+                if (n > 0) {
+                    if (n >= sizeof(app->supporters[0])) n = sizeof(app->supporters[0]) - 1;
+                    memcpy(app->supporters[app->supporter_count], q1 + 1, n);
+                    app->supporters[app->supporter_count][n] = '\0';
+                    app->supporter_count++;
+                }
+                p = q2 + 1;
+            }
+        }
+    }
+
     const char *arr = strstr(json, "\"games\"");
     if (!arr) return;
     arr = strchr(arr, '[');
@@ -4216,6 +4260,7 @@ static void parse_config_buf(NpApp *app, const char *buf, size_t n) {
         int l = (int)json_get_u64(buf, buf + n, "language");
         if (l >= 0 && l < 16) app->language = l;
     }
+    json_get_str(buf, buf + n, "vip_key", app->vip_key, sizeof(app->vip_key));
 }
 
 void np_load_config(NpApp *app) {
@@ -4228,6 +4273,8 @@ void np_load_config(NpApp *app) {
     app->pkg_dl_mode = 0;       /* 0 = Ask */
     app->dl_disk = 0;           /* 0 = Ask */
     app->delete_pkg_after = true;
+    app->vip_key[0] = '\0';
+    app->vip_active = false;
 
     const char *paths[2] = { "/app0/assets/config.json", NP_CFG_PATH };
     for (int i = 0; i < 2; i++) {
@@ -4253,10 +4300,10 @@ void np_save_config(const NpApp *app) {
         char compact[1536];
         snprintf(compact, sizeof(compact),
                  "{\"catalog_url\":\"%s\",\"backup_url\":\"%s\",\"bgm_volume\":%d,"
-                 "\"dualsense_haptics\":%d,\"language\":%d,\"pkg_dl_mode\":%d,\"dl_disk\":%d,\"delete_pkg_after\":%d}",
+                 "\"dualsense_haptics\":%d,\"language\":%d,\"pkg_dl_mode\":%d,\"dl_disk\":%d,\"delete_pkg_after\":%d,\"vip_key\":\"%s\"}",
                  app->catalog_url, app->backup_url,
                  app->bgm_volume, app->dualsense_haptics ? 1 : 0, app->language, app->pkg_dl_mode,
-                 app->dl_disk, app->delete_pkg_after ? 1 : 0);
+                 app->dl_disk, app->delete_pkg_after ? 1 : 0, app->vip_key);
         (void)helper_write_np_file("config.json", compact);
         return;
     }
@@ -4272,12 +4319,35 @@ void np_save_config(const NpApp *app) {
             "  \"language\": %d,\n"
             "  \"pkg_dl_mode\": %d,\n"
             "  \"dl_disk\": %d,\n"
-            "  \"delete_pkg_after\": %d\n"
+            "  \"delete_pkg_after\": %d,\n"
+            "  \"vip_key\": \"%s\"\n"
             "}\n",
             app->catalog_url, app->backup_url,
             app->bgm_volume, app->dualsense_haptics ? 1 : 0, app->language, app->pkg_dl_mode,
-            app->dl_disk, app->delete_pkg_after ? 1 : 0);
+            app->dl_disk, app->delete_pkg_after ? 1 : 0, app->vip_key);
     fclose(f);
+}
+
+bool np_verify_vip_key(const char *code) {
+    if (!code || !code[0]) return false;
+    char safe[64];
+    size_t j = 0;
+    for (size_t i = 0; code[i] && j + 1 < sizeof(safe); i++) {
+        unsigned char c = (unsigned char)code[i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_')
+            safe[j++] = (char)c;
+    }
+    safe[j] = '\0';
+    if (!safe[0]) return false;
+    char url[256];
+    snprintf(url, sizeof(url), "https://nextport-dl.a-fzc17.workers.dev/vip-check?code=%s", safe);
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    int status = 0;
+    bool ok = np_http_get_mem(url, &buf, &len, &status);
+    bool valid = (ok && status == 200 && buf && len >= 2 && strncmp((const char *)buf, "OK", 2) == 0);
+    free(buf);
+    return valid;
 }
 
 void np_load_favorites(NpApp *app) {
