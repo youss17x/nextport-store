@@ -83,6 +83,8 @@ static bool np_decode_worker_key(char *out, size_t cap) {
 #endif
 }
 
+static char g_vip_header_val[128] = "";
+
 static int np_http2_create_req_auth(int tmpl_id, const char *method, const char *url, uint64_t clen) {
     int req = sceHttp2CreateRequestWithURL(tmpl_id, method, url, clen);
     if (req >= 0 && url && strstr(url, NP_WORKER_HOST) != NULL) {
@@ -90,6 +92,9 @@ static int np_http2_create_req_auth(int tmpl_id, const char *method, const char 
         if (np_decode_worker_key(wkey, sizeof(wkey))) {
             (void)sceHttp2AddRequestHeader(req, "X-NextPort-Key", wkey, 0);
             np_wipe_buf(wkey, sizeof(wkey));
+        }
+        if (g_vip_header_val[0]) {
+            (void)sceHttp2AddRequestHeader(req, "X-NextPort-Vip", g_vip_header_val, 0);
         }
     }
     return req;
@@ -1434,9 +1439,14 @@ static bool np_try_worker_local_proxy(const char *pkg_url, char *out_local_url, 
     if (!pkg_url || !strstr(pkg_url, NP_WORKER_HOST)) return false;
     if (!np_bgft_helper_ensure_started()) return false;
 
-    char res_url[600];
-    snprintf(res_url, sizeof(res_url), "%s%sresolve=1",
-             pkg_url, strchr(pkg_url, '?') ? "&" : "?");
+    char res_url[720];
+    if (g_vip_header_val[0] && strstr(pkg_url, "vip=") == NULL) {
+        snprintf(res_url, sizeof(res_url), "%s%sresolve=1&vip=%s",
+                 pkg_url, strchr(pkg_url, '?') ? "&" : "?", g_vip_header_val);
+    } else {
+        snprintf(res_url, sizeof(res_url), "%s%sresolve=1",
+                 pkg_url, strchr(pkg_url, '?') ? "&" : "?");
+    }
 
     uint8_t *buf = NULL;
     size_t len = 0;
@@ -2490,6 +2500,14 @@ static bool np_dpi_install_url(const char *pkg_url, const char *display_title,
             strcat(dpi_target, wkey);
         }
     }
+    if (g_vip_header_val[0] && strstr(dpi_target, NP_WORKER_HOST) != NULL && strstr(dpi_target, "vip=") == NULL) {
+        size_t cur_len = strlen(dpi_target);
+        const char *vsep = strchr(dpi_target, '?') ? "&vip=" : "?vip=";
+        if (cur_len + strlen(vsep) + strlen(g_vip_header_val) + 1 < sizeof(dpi_target)) {
+            strcat(dpi_target, vsep);
+            strcat(dpi_target, g_vip_header_val);
+        }
+    }
 
     char icon_target[512];
     strncpy(icon_target, icon_src, sizeof(icon_target) - 1);
@@ -2823,10 +2841,12 @@ extern int sceHttp2DeleteTemplate(int tmpl_id);
  *   and writes 100% sequentially to its own /data/pkg/<id>.part<i> (zero UFS sparse-file stall!).
  * - Keeps 40-50+ MB/s sustained from 0% all the way to 100%!
  * - At 100%, appends part1..part5 sequentially onto part0 (3-5s on PS5 NVMe) and renames to .pkg! */
-#define NP_DL_WORKERS 4
-#define NP_DL_BUF_SZ  (1024 * 1024) /* 1 MB static BSS buffer per worker (4 MB total) */
+#define NP_DL_WORKERS_STD 4
+#define NP_DL_WORKERS_VIP 10
+#define NP_DL_WORKERS_MAX 10
+#define NP_DL_BUF_SZ  (1024 * 1024) /* 1 MB static BSS buffer per worker (10 MB max) */
 
-static uint8_t g_dl_bufs[NP_DL_WORKERS][NP_DL_BUF_SZ];
+static uint8_t g_dl_bufs[NP_DL_WORKERS_MAX][NP_DL_BUF_SZ];
 
 typedef struct {
     NpDownloadState *dl;
@@ -3569,7 +3589,7 @@ static void *dl_thread_main(void *arg) {
         if (fstat_ok) {
             uint64_t free_b = (uint64_t)(sf.f_bavail > 0 ? sf.f_bavail : 0) * (uint64_t)sf.f_bsize;
             /* Parallel merge appends part1..3 onto part0 then unlinks each part, needing ~1.25x + 128MB headroom */
-            uint64_t need_b = use_parallel ? (total_size + (total_size / NP_DL_WORKERS) + 128ULL * 1024ULL * 1024ULL)
+            uint64_t need_b = use_parallel ? (total_size + (total_size / NP_DL_WORKERS_STD) + 128ULL * 1024ULL * 1024ULL)
                                            : (total_size + 64ULL * 1024ULL * 1024ULL);
             if (free_b < need_b) {
                 if (use_parallel && free_b >= total_size + 64ULL * 1024ULL * 1024ULL) {
@@ -3589,20 +3609,22 @@ static void *dl_thread_main(void *arg) {
     }
 
     if (use_parallel && total_size > 8 * 1024 * 1024) {
-        snprintf(dl->status_msg, sizeof(dl->status_msg), "Downloading PKG...");
+        int n_workers = g_vip_header_val[0] ? NP_DL_WORKERS_VIP : NP_DL_WORKERS_STD;
+        snprintf(dl->status_msg, sizeof(dl->status_msg),
+                 g_vip_header_val[0] ? "★ VIP Turbo Downloading (10x)..." : "Downloading PKG...");
 
-        PartWorkerArgs workers[NP_DL_WORKERS];
-        pthread_t threads[NP_DL_WORKERS];
-        uint64_t chunk_sz = total_size / NP_DL_WORKERS;
+        PartWorkerArgs workers[NP_DL_WORKERS_MAX];
+        pthread_t threads[NP_DL_WORKERS_MAX];
+        uint64_t chunk_sz = total_size / (uint64_t)n_workers;
 
-        for (int i = 0; i < NP_DL_WORKERS; i++) {
+        for (int i = 0; i < n_workers; i++) {
             workers[i].dl = dl;
             workers[i].id = i;
             workers[i].url = cdn_url;
             workers[i].cookie = cookie;
             snprintf(workers[i].part_path, sizeof(workers[i].part_path), "%s.part%d", a->dest, i);
             workers[i].start = (uint64_t)i * chunk_sz;
-            workers[i].end = (i == NP_DL_WORKERS - 1) ? (total_size - 1) : ((uint64_t)(i + 1) * chunk_sz - 1);
+            workers[i].end = (i == n_workers - 1) ? (total_size - 1) : ((uint64_t)(i + 1) * chunk_sz - 1);
             workers[i].error = 0;
             workers[i].last_rc = 0;
             workers[i].last_status = 0;
@@ -3631,20 +3653,20 @@ static void *dl_thread_main(void *arg) {
                 t0 = tnow;
             }
             bool any_err = false;
-            for (int i = 0; i < NP_DL_WORKERS; i++) {
+            for (int i = 0; i < n_workers; i++) {
                 if (workers[i].error) any_err = true;
             }
             if (any_err) { dl->cancel_requested = 1; break; }
         }
 
         int err_code = 0;
-        for (int i = 0; i < NP_DL_WORKERS; i++) {
+        for (int i = 0; i < n_workers; i++) {
             pthread_join(threads[i], NULL);
             if (workers[i].error) err_code = workers[i].error;
         }
 
         if (err_code != 0 || dl->cancel_requested) {
-            for (int i = 0; i < NP_DL_WORKERS; i++) unlink(workers[i].part_path);
+            for (int i = 0; i < n_workers; i++) unlink(workers[i].part_path);
             snprintf(dl->status_msg, sizeof(dl->status_msg),
                      err_code == 2 ? "Disk full or write error" :
                      (dl->cancel_requested && !err_code) ? "Download cancelled" : "Network error during download");
@@ -3653,18 +3675,18 @@ static void *dl_thread_main(void *arg) {
             return NULL;
         }
 
-        /* Fast sequential NVMe merge: append part1..part5 onto part0, then rename part0 -> .pkg */
+        /* Fast sequential NVMe merge: append part1..partN onto part0, then rename part0 -> .pkg */
         snprintf(dl->status_msg, sizeof(dl->status_msg), "Finalizing PKG on SSD...");
         int out_fd = open(workers[0].part_path, O_WRONLY | O_APPEND);
         if (out_fd < 0) {
-            for (int i = 0; i < NP_DL_WORKERS; i++) unlink(workers[i].part_path);
+            for (int i = 0; i < n_workers; i++) unlink(workers[i].part_path);
             snprintf(dl->status_msg, sizeof(dl->status_msg), "Failed to open part0 for merge");
             dl->status = NP_DL_ERROR;
             free(a);
             return NULL;
         }
         bool merge_ok = true;
-        for (int i = 1; i < NP_DL_WORKERS && merge_ok; i++) {
+        for (int i = 1; i < n_workers && merge_ok; i++) {
             int in_fd = open(workers[i].part_path, O_RDONLY);
             if (in_fd < 0) { merge_ok = false; break; }
             for (;;) {
@@ -3684,7 +3706,7 @@ static void *dl_thread_main(void *arg) {
         }
         close(out_fd);
         if (!merge_ok) {
-            for (int i = 0; i < NP_DL_WORKERS; i++) unlink(workers[i].part_path);
+            for (int i = 0; i < n_workers; i++) unlink(workers[i].part_path);
             snprintf(dl->status_msg, sizeof(dl->status_msg), "SSD merge failed (check free space)");
             dl->status = NP_DL_ERROR;
             free(a);
@@ -4261,6 +4283,7 @@ static void parse_config_buf(NpApp *app, const char *buf, size_t n) {
         if (l >= 0 && l < 16) app->language = l;
     }
     json_get_str(buf, buf + n, "vip_key", app->vip_key, sizeof(app->vip_key));
+    app->hide_dev_note = (json_get_u64(buf, buf + n, "hide_dev_note") != 0);
 }
 
 void np_load_config(NpApp *app) {
@@ -4300,10 +4323,10 @@ void np_save_config(const NpApp *app) {
         char compact[1536];
         snprintf(compact, sizeof(compact),
                  "{\"catalog_url\":\"%s\",\"backup_url\":\"%s\",\"bgm_volume\":%d,"
-                 "\"dualsense_haptics\":%d,\"language\":%d,\"pkg_dl_mode\":%d,\"dl_disk\":%d,\"delete_pkg_after\":%d,\"vip_key\":\"%s\"}",
+                 "\"dualsense_haptics\":%d,\"language\":%d,\"pkg_dl_mode\":%d,\"dl_disk\":%d,\"delete_pkg_after\":%d,\"vip_key\":\"%s\",\"hide_dev_note\":%d}",
                  app->catalog_url, app->backup_url,
                  app->bgm_volume, app->dualsense_haptics ? 1 : 0, app->language, app->pkg_dl_mode,
-                 app->dl_disk, app->delete_pkg_after ? 1 : 0, app->vip_key);
+                 app->dl_disk, app->delete_pkg_after ? 1 : 0, app->vip_key, app->hide_dev_note ? 1 : 0);
         (void)helper_write_np_file("config.json", compact);
         return;
     }
@@ -4320,32 +4343,64 @@ void np_save_config(const NpApp *app) {
             "  \"pkg_dl_mode\": %d,\n"
             "  \"dl_disk\": %d,\n"
             "  \"delete_pkg_after\": %d,\n"
-            "  \"vip_key\": \"%s\"\n"
+            "  \"vip_key\": \"%s\",\n"
+            "  \"hide_dev_note\": %d\n"
             "}\n",
             app->catalog_url, app->backup_url,
             app->bgm_volume, app->dualsense_haptics ? 1 : 0, app->language, app->pkg_dl_mode,
-            app->dl_disk, app->delete_pkg_after ? 1 : 0, app->vip_key);
+            app->dl_disk, app->delete_pkg_after ? 1 : 0, app->vip_key, app->hide_dev_note ? 1 : 0);
     fclose(f);
 }
 
-bool np_verify_vip_key(const char *code) {
-    if (!code || !code[0]) return false;
-    char safe[64];
-    size_t j = 0;
-    for (size_t i = 0; code[i] && j + 1 < sizeof(safe); i++) {
-        unsigned char c = (unsigned char)code[i];
-        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_')
-            safe[j++] = (char)c;
+bool np_verify_vip_key(NpApp *app, const char *code) {
+    g_vip_header_val[0] = '\0';
+    if (app) {
+        app->vip_name[0] = '\0';
+        app->vip_tier[0] = '\0';
+        app->vip_days_left = 0;
+        app->vip_reason[0] = '\0';
     }
-    safe[j] = '\0';
-    if (!safe[0]) return false;
-    char url[256];
-    snprintf(url, sizeof(url), "https://nextport-dl.a-fzc17.workers.dev/vip-check?code=%s", safe);
+    if (!code || !code[0]) return false;
+    char enc[220];
+    size_t j = 0;
+    static const char hex[] = "0123456789ABCDEF";
+    for (size_t i = 0; code[i] && j + 4 < sizeof(enc); i++) {
+        unsigned char c = (unsigned char)code[i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.') {
+            enc[j++] = (char)c;
+        } else if (c == '@' || c == '+') {
+            enc[j++] = '%';
+            enc[j++] = hex[c >> 4];
+            enc[j++] = hex[c & 0x0F];
+        }
+    }
+    enc[j] = '\0';
+    if (!enc[0]) return false;
+    char url[320];
+    snprintf(url, sizeof(url), "https://nextport-dl.a-fzc17.workers.dev/vip-check?v=2&code=%s", enc);
     uint8_t *buf = NULL;
     size_t len = 0;
     int status = 0;
     bool ok = np_http_get_mem(url, &buf, &len, &status);
-    bool valid = (ok && status == 200 && buf && len >= 2 && strncmp((const char *)buf, "OK", 2) == 0);
+    bool valid = false;
+    if (buf && len > 0) {
+        const char *s = (const char *)buf;
+        const char *e = s + len;
+        if (ok && status == 200 && (strstr(s, "\"ok\":true") || strncmp(s, "OK", 2) == 0)) {
+            valid = true;
+            strncpy(g_vip_header_val, enc, sizeof(g_vip_header_val) - 1);
+            g_vip_header_val[sizeof(g_vip_header_val) - 1] = '\0';
+            if (app) {
+                json_get_str(s, e, "name", app->vip_name, sizeof(app->vip_name));
+                json_get_str(s, e, "tier_label", app->vip_tier, sizeof(app->vip_tier));
+                if (!app->vip_tier[0]) strncpy(app->vip_tier, "VIP Supporter", sizeof(app->vip_tier) - 1);
+                app->vip_days_left = (int)json_get_u64(s, e, "days_left");
+            }
+        } else if (app) {
+            json_get_str(s, e, "reason", app->vip_reason, sizeof(app->vip_reason));
+        }
+    }
     free(buf);
     return valid;
 }

@@ -510,7 +510,7 @@ static int send_all_fd(int fd, const void *buf, size_t len) {
     return 0;
 }
 
-/* --- 12-Worker Sliding-Window Ring Buffer Pipeline (2 MB Chunks, 48 MB Ring — Fast + Weak-Net Safe) --- */
+/* --- 12-Worker VIP Turbo Sliding-Window Ring Buffer Pipeline (2 MB Chunks, 48 MB Ring — Sweet Spot) --- */
 #define NP_PAR_WORKERS 12
 #define NP_PAR_CHUNK   (2 * 1024 * 1024)
 #define NP_RING_SLOTS  24
@@ -809,9 +809,14 @@ static void *par_ring_worker(void *arg) {
     char whost[256];
     int  wport = 443;
 
+    int is_vip = (pl->slot_idx >= 0 && pl->slot_idx < NP_PROXY_SLOTS &&
+                  strstr(g_proxy_slots[pl->slot_idx].resolve_url, "vip=") != NULL);
+    int cap_workers = is_vip ? NP_PAR_WORKERS : 4;
     for (;;) {
         pthread_mutex_lock(&pl->mu);
-        if (pl->max_inflight <= 0) pl->max_inflight = (g_last_inflight >= 6) ? g_last_inflight : 8;
+        if (pl->max_inflight <= 0) {
+            pl->max_inflight = is_vip ? NP_PAR_WORKERS : 4;
+        }
         while (!pl->abort_flag && pl->next_assign < pl->total_chunks &&
                (pl->in_flight >= pl->max_inflight ||
                 pl->next_assign >= pl->next_send + NP_RING_SLOTS ||
@@ -852,11 +857,12 @@ static void *par_ring_worker(void *arg) {
             if (cid >= 6 && (!pl->speed_probed || (cid & 15u) == 0)) {
                 pl->speed_probed = 1;
                 long ms = (tv1.tv_sec - tv0.tv_sec) * 1000L + (tv1.tv_usec - tv0.tv_usec) / 1000L;
-                if (ms < 2500)      pl->max_inflight = NP_PAR_WORKERS; /* Full 12 workers x 2MB! */
-                else if (ms < 4500) pl->max_inflight = 8;              /* Medium -> 8 workers */
-                else if (ms < 8000) pl->max_inflight = 4;              /* Slow -> 4 workers */
-                else                pl->max_inflight = 2;              /* Very slow (<2 Mbps) -> 2 streams */
-                if (pl->max_inflight >= 8) g_last_inflight = pl->max_inflight;
+                int want = 2;
+                if (ms < 2500)      want = cap_workers; /* VIP: full 12x2MB (35-50+ MB/s), Free: 4x2MB */
+                else if (ms < 4500) want = is_vip ? 8 : 4;
+                else if (ms < 8000) want = is_vip ? 4 : 3;
+                pl->max_inflight = want;
+                if (pl->max_inflight >= 6) g_last_inflight = pl->max_inflight;
             }
             pthread_cond_broadcast(&pl->cv_free);
         } else {

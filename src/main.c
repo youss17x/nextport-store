@@ -1089,6 +1089,119 @@ static void handle_input(const NpPadState *pad) {
         return;
     }
 
+    if (g_app.modal == NP_MODAL_DEV_NOTE) {
+        if (pad->pressed & (NP_BTN_CROSS | NP_BTN_CIRCLE)) {
+            g_app.modal = NP_MODAL_NONE;
+            ui_feedback_select();
+        } else if (pad->pressed & NP_BTN_TRIANGLE) {
+            g_app.modal = NP_MODAL_NONE;
+            g_app.page = NP_PAGE_SETTINGS;
+            g_app.settings_btn = 5;
+            ui_feedback_install();
+        } else if (pad->pressed & NP_BTN_SQUARE) {
+            g_app.hide_dev_note = true;
+            np_save_config(&g_app);
+            g_app.modal = NP_MODAL_NONE;
+            ui_feedback_select();
+        }
+        return;
+    }
+
+    if (g_app.modal == NP_MODAL_VIP_INPUT) {
+        static const char *const k_vip_keys[5][10] = {
+            { "1","2","3","4","5","6","7","8","9","0" },
+            { "Q","W","E","R","T","Y","U","I","O","P" },
+            { "A","S","D","F","G","H","J","K","L","-" },
+            { "Z","X","C","V","B","N","M","@",".","_" },
+            { "@GMAIL","@OUTLK","@ICLD",".COM",".NET","+","CLR","DEL","OK","OK" }
+        };
+        if (pad->repeated & NP_BTN_LEFT)  {
+            g_kb_col = (g_kb_col + 9) % 10;
+            if (g_kb_row == 4 && g_kb_col == 9) g_kb_col = 8;
+            ui_feedback_move();
+        } else if (pad->repeated & NP_BTN_RIGHT) {
+            if (g_kb_row == 4 && g_kb_col == 8) g_kb_col = 0;
+            else g_kb_col = (g_kb_col + 1) % 10;
+            ui_feedback_move();
+        } else if (pad->repeated & NP_BTN_UP)    { g_kb_row = (g_kb_row + 4) % 5; if (g_kb_row == 4 && g_kb_col == 9) g_kb_col = 8; ui_feedback_move(); }
+        else if (pad->repeated & NP_BTN_DOWN)    { g_kb_row = (g_kb_row + 1) % 5; if (g_kb_row == 4 && g_kb_col == 9) g_kb_col = 8; ui_feedback_move(); }
+        else if (pad->pressed & NP_BTN_SQUARE) {
+            size_t len = strlen(g_app.vip_key);
+            if (len > 0) g_app.vip_key[len - 1] = '\0';
+            ui_feedback_back();
+        } else if (pad->pressed & NP_BTN_L2) {
+            g_app.vip_key[0] = '\0';
+            ui_feedback_back();
+        } else if (pad->pressed & NP_BTN_CIRCLE) {
+            g_app.modal = NP_MODAL_NONE;
+            ui_feedback_back();
+        } else if ((pad->pressed & NP_BTN_R2) ||
+                   ((pad->pressed & NP_BTN_CROSS) && strcmp(k_vip_keys[g_kb_row][g_kb_col], "OK") == 0)) {
+            const NpLangVip *VP = np_lang_vip_get(g_app.language, g_ps5_sys_lang);
+            g_app.modal = NP_MODAL_NONE;
+            if (!g_app.vip_key[0]) {
+                g_app.vip_active = false;
+                g_app.vip_name[0] = '\0';
+                g_app.vip_tier[0] = '\0';
+                g_app.vip_days_left = 0;
+                np_save_config(&g_app);
+                show_toast(VP->toast_cleared, false);
+            } else if (np_verify_vip_key(&g_app, g_app.vip_key)) {
+                g_app.vip_active = true;
+                np_save_config(&g_app);
+                for (int gi = 0; gi < g_app.game_count; gi++) {
+                    if (g_app.games[gi].coming_soon && g_app.games[gi].pkg_url[0]) {
+                        g_app.games[gi].coming_soon = false;
+                    }
+                }
+                ui_feedback_install();
+                char vmsg[128];
+                if (g_app.vip_days_left >= 9000) {
+                    snprintf(vmsg, sizeof(vmsg), "★ %s (Lifetime)!",
+                             g_app.vip_tier[0] ? g_app.vip_tier : "VIP");
+                } else {
+                    snprintf(vmsg, sizeof(vmsg), "★ %s (%dd)!",
+                             g_app.vip_tier[0] ? g_app.vip_tier : "VIP", g_app.vip_days_left);
+                }
+                show_toast(vmsg, false);
+            } else {
+                g_app.vip_active = false;
+                ui_feedback_back();
+                if (strcmp(g_app.vip_reason, "expired") == 0) {
+                    show_toast(VP->toast_expired, true);
+                } else if (strcmp(g_app.vip_reason, "device_limit") == 0) {
+                    show_toast(VP->toast_dev_limit, true);
+                } else {
+                    show_toast(VP->toast_invalid, true);
+                }
+            }
+        } else if (pad->pressed & NP_BTN_CROSS) {
+            const char *k = k_vip_keys[g_kb_row][g_kb_col];
+            if (strcmp(k, "DEL") == 0) {
+                size_t len = strlen(g_app.vip_key);
+                if (len > 0) g_app.vip_key[len - 1] = '\0';
+                ui_feedback_back();
+            } else if (strcmp(k, "CLR") == 0) {
+                g_app.vip_key[0] = '\0';
+                ui_feedback_back();
+            } else {
+                const char *ins = k;
+                if (strcmp(k, "@GMAIL") == 0)      ins = "@gmail.com";
+                else if (strcmp(k, "@OUTLK") == 0) ins = "@outlook.com";
+                else if (strcmp(k, "@ICLD") == 0)  ins = "@icloud.com";
+                else if (strcmp(k, ".COM") == 0)   ins = ".com";
+                else if (strcmp(k, ".NET") == 0)   ins = ".net";
+                size_t len = strlen(g_app.vip_key);
+                size_t ilen = strlen(ins);
+                if (len + ilen < sizeof(g_app.vip_key)) {
+                    memcpy(g_app.vip_key + len, ins, ilen + 1);
+                }
+                ui_feedback_select();
+            }
+        }
+        return;
+    }
+
     if (g_app.modal == NP_MODAL_SEARCH) {
         if (pad->repeated & NP_BTN_LEFT)  { g_kb_col = (g_kb_col + 9) % 10; ui_feedback_move(); }
         else if (pad->repeated & NP_BTN_RIGHT) { g_kb_col = (g_kb_col + 1) % 10; ui_feedback_move(); }
@@ -1511,35 +1624,10 @@ static void handle_input(const NpPadState *pad) {
                     }
                 }
             } else if (g_app.settings_btn == 5) {
-                bool is_ar = (strcmp(L->code, "AR") == 0);
-                char entered[64];
-                strncpy(entered, g_app.vip_key, sizeof(entered) - 1);
-                entered[sizeof(entered) - 1] = '\0';
-                if (np_ime_prompt(is_ar ? "أدخل كود VIP للوصول المبكر" : "Enter VIP Early Access Key",
-                                  entered, entered, sizeof(entered))) {
-                    if (!entered[0]) {
-                        g_app.vip_key[0] = '\0';
-                        g_app.vip_active = false;
-                        np_save_config(&g_app);
-                        show_toast(is_ar ? "تم مسح كود VIP" : "VIP Key cleared", false);
-                    } else if (np_verify_vip_key(entered)) {
-                        strncpy(g_app.vip_key, entered, sizeof(g_app.vip_key) - 1);
-                        g_app.vip_key[sizeof(g_app.vip_key) - 1] = '\0';
-                        g_app.vip_active = true;
-                        np_save_config(&g_app);
-                        for (int gi = 0; gi < g_app.game_count; gi++) {
-                            if (g_app.games[gi].coming_soon && g_app.games[gi].pkg_url[0]) {
-                                g_app.games[gi].coming_soon = false;
-                            }
-                        }
-                        ui_feedback_install();
-                        show_toast(is_ar ? "تم تفعيل VIP Early Access بنجاح!" : "VIP Early Access unlocked!", false);
-                    } else {
-                        g_app.vip_active = false;
-                        ui_feedback_back();
-                        show_toast(is_ar ? "كود VIP غير صحيح أو منتهي الصلاحية" : "Invalid or expired VIP Key", true);
-                    }
-                }
+                g_kb_row = 0;
+                g_kb_col = 0;
+                g_app.modal = NP_MODAL_VIP_INPUT;
+                ui_feedback_select();
             }
         } else if (pad->pressed & NP_BTN_SQUARE) {
             ui_feedback_select();
@@ -1678,6 +1766,15 @@ static void render_ps5_topbar(void) {
             np_text_draw(tx + 23, 43, tab_lbl, 21, false, np_rgba(225, 236, 252, 235));
         }
         tx += pw + 16;
+    }
+
+    if (g_app.vip_active) {
+        const char *vl = "★ VIP";
+        int vw = np_text_measure(vl, 19, true) + 34;
+        draw_glass_panel(tx + 4, 36, vw, 40, 20,
+                         np_rgba(180, 128, 28, 195), np_rgba(68, 44, 12, 225),
+                         np_rgba(255, 220, 120, 220), true);
+        np_text_draw(tx + 21, 44, vl, 19, true, np_rgba(255, 236, 165, 255));
     }
 
     if (g_app.banner[0]) {
@@ -2844,10 +2941,8 @@ static void render_settings_page(void) {
         np_gfx_draw_ps_btn(rx + 74, ry + 238, "X", btn_lbl);
     } else if (idx == 5) {
         /* Supporters & Hall of Fame (Ko-fi Membership QR + Dynamic Supporter Wall from catalog.json) */
-        const char *sdesc = is_ar
-            ? "ادعم استمرار NextPort وبورتات PS5 المجانية — احصل على وصول مبكر، تصويت على الألعاب القادمة، واسمك هنا!"
-            : "Support free PS5 ports & NextPort Store — get Early Access, Game Polls, and your name in the Hall of Fame!";
-        np_text_draw_wrapped(rx + 44, ry + 80, rw - 88, 2, sdesc, 19, false, np_rgba(210, 226, 248, 240));
+        const NpLangVip *VP = np_lang_vip_get(g_app.language, g_ps5_sys_lang);
+        np_text_draw_wrapped(rx + 44, ry + 80, rw - 88, 2, VP->sup_desc, 19, false, np_rgba(210, 226, 248, 240));
 
         int cy = ry + 148, ch = 368;
         /* Left Card: Ko-fi QR (380px) */
@@ -2855,18 +2950,25 @@ static void render_settings_page(void) {
         draw_glass_panel(lx1, cy, lw1, ch, 24,
                          np_rgba(130, 44, 58, 175), np_rgba(28, 16, 36, 215),
                          np_rgba(255, 195, 145, 155), true);
-        draw_qr_box(lx1 + (lw1 - 195) / 2, cy + 24, NP_QR_KOFI, NP_QR_KOFI_N, 7, 10);
-        const char *k1 = is_ar ? "ادعمنا على Ko-fi" : "Support on Ko-fi";
-        int k1w = np_text_measure(k1, 22, true);
-        np_text_draw(lx1 + (lw1 - k1w) / 2, cy + 240, k1, 22, true, np_rgba(255, 255, 255, 255));
-        int k2w = np_text_measure("ko-fi.com/youss17x", 20, true);
-        np_text_draw(lx1 + (lw1 - k2w) / 2, cy + 276, "ko-fi.com/youss17x", 20, true, np_rgba(255, 220, 155, 255));
-        const char *k3 = g_app.vip_active
-            ? (is_ar ? "★ VIP مفعّل — وصول مبكر" : "★ VIP Early Access Active")
-            : (is_ar ? "اضغط X لإدخال كود VIP" : "Press X to enter VIP Key");
-        int k3w = np_text_measure(k3, 16, true);
-        np_text_draw(lx1 + (lw1 - k3w) / 2, cy + 314, k3, 16, true,
-                     g_app.vip_active ? np_rgba(110, 255, 175, 255) : np_rgba(255, 224, 145, 245));
+        draw_qr_box(lx1 + (lw1 - 195) / 2, cy + 18, NP_QR_KOFI, NP_QR_KOFI_N, 7, 10);
+        int k1w = np_text_measure(VP->kofi_hdr, 20, true);
+        np_text_draw(lx1 + (lw1 - k1w) / 2, cy + 226, VP->kofi_hdr, 20, true, np_rgba(255, 255, 255, 255));
+        int ktw = np_text_measure(VP->vip_tier_lbl, 15, true);
+        np_text_draw(lx1 + (lw1 - ktw) / 2, cy + 256, VP->vip_tier_lbl, 15, true, np_rgba(255, 220, 145, 255));
+        int k2w = np_text_measure("ko-fi.com/youss17x", 16, false);
+        np_text_draw(lx1 + (lw1 - k2w) / 2, cy + 282, "ko-fi.com/youss17x", 16, false, np_rgba(195, 220, 248, 235));
+        if (g_app.vip_active) {
+            char k3buf[96];
+            if (g_app.vip_days_left >= 9000)
+                snprintf(k3buf, sizeof(k3buf), "★ %s", g_app.vip_tier[0] ? g_app.vip_tier : "Lifetime VIP");
+            else
+                snprintf(k3buf, sizeof(k3buf), "★ %s • %dd", g_app.vip_tier[0] ? g_app.vip_tier : "VIP", g_app.vip_days_left);
+            int k3w = np_text_measure(k3buf, 16, true);
+            np_text_draw(lx1 + (lw1 - k3w) / 2, cy + 318, k3buf, 16, true, np_rgba(110, 255, 175, 255));
+        } else {
+            int vbw = np_gfx_measure_ps_btn("X", VP->vip_enter_btn);
+            np_gfx_draw_ps_btn(lx1 + (lw1 - vbw) / 2, cy + 312, "X", VP->vip_enter_btn);
+        }
 
         /* Right Card: Dynamic Hall of Fame Wall (650px) */
         int rx2 = lx1 + lw1 + 28, rw2 = rw - 88 - lw1 - 28;
@@ -3898,6 +4000,151 @@ static void render_diag_modal(void) {
     np_gfx_draw_ps_btn(bx2 + (bw2 - cw2) / 2, by + 11, "O", L->btn_close);
 }
 
+static void render_dev_note_modal(void) {
+    const NpLangDevNote *DN = np_lang_dev_note_get(g_app.language, g_ps5_sys_lang);
+    np_gfx_rect(0, 0, NP_SCREEN_W, NP_SCREEN_H, np_rgba(3, 6, 14, 218));
+    int mw = 1280, mh = 720;
+    int mx = (NP_SCREEN_W - mw) / 2;
+    int my = (NP_SCREEN_H - mh) / 2;
+
+    draw_glass_panel(mx, my, mw, mh, 34,
+                     np_rgba(32, 48, 86, 224), np_rgba(10, 15, 30, 246),
+                     np_rgba(255, 215, 120, 210), true);
+
+    /* Top Gold Badge */
+    int bw = np_text_measure(DN->badge, 24, true);
+    int pill_w = bw + 64;
+    draw_glass_panel(mx + (mw - pill_w) / 2, my + 24, pill_w, 46, 23,
+                     np_rgba(130, 92, 24, 175), np_rgba(46, 32, 12, 215),
+                     np_rgba(255, 215, 120, 200), false);
+    np_text_draw(mx + (mw - bw) / 2, my + 34, DN->badge, 24, true, np_rgba(255, 232, 158, 255));
+
+    /* Heartfelt Body Paragraphs (Right-aligned RTL lines for AR/FA/UR, Left-aligned for LTR) */
+    int tx = mx + 64, tw = mw - 128;
+    if (DN->is_rtl && DN->p2b && DN->p3b) {
+        const char *rtl_lines[5] = { DN->p1, DN->p2, DN->p2b, DN->p3, DN->p3b };
+        const int rtl_y[5]    = { my + 98,  my + 158, my + 194, my + 260, my + 296 };
+        const int rtl_sz[5]   = { 22,       21,       21,       21,       21       };
+        const bool rtl_b[5]   = { true,     false,    false,    true,     true     };
+        const uint32_t rtl_c[5] = {
+            np_rgba(242, 248, 255, 255),
+            np_rgba(212, 226, 248, 245),
+            np_rgba(212, 226, 248, 245),
+            np_rgba(155, 240, 200, 255),
+            np_rgba(155, 240, 200, 255)
+        };
+        for (int li = 0; li < 5; li++) {
+            int lw2 = np_text_measure(rtl_lines[li], rtl_sz[li], rtl_b[li]);
+            int lx  = mx + (mw - lw2) / 2;
+            if (lx < tx) lx = tx;
+            np_text_draw(lx, rtl_y[li], rtl_lines[li], rtl_sz[li], rtl_b[li], rtl_c[li]);
+        }
+    } else {
+        np_text_draw_wrapped(tx, my + 94,  tw, 2, DN->p1, 22, true,  np_rgba(242, 248, 255, 255));
+        np_text_draw_wrapped(tx, my + 168, tw, 3, DN->p2, 21, false, np_rgba(212, 226, 248, 245));
+        np_text_draw_wrapped(tx, my + 278, tw, 3, DN->p3, 21, true,  np_rgba(155, 240, 200, 255));
+    }
+
+    /* Highlighted Golden Quote Box */
+    int qx = mx + 110, qw = mw - 220, qy = my + 392, qh = 104;
+    draw_glass_panel(qx, qy, qw, qh, 20,
+                     np_rgba(92, 66, 22, 130), np_rgba(24, 18, 12, 190),
+                     np_rgba(255, 215, 120, 170), false);
+    int q1w = np_text_measure(DN->quote, 24, true);
+    int q2w = np_text_measure(DN->thanks, 19, false);
+    np_text_draw(mx + (mw - q1w) / 2, qy + 18, DN->quote, 24, true,  np_rgba(255, 228, 140, 255));
+    np_text_draw(mx + (mw - q2w) / 2, qy + 58, DN->thanks, 19, false, np_rgba(232, 242, 255, 245));
+
+    /* Official Channels Line */
+    const char *links = "Telegram: @NextPortPS5   •   X: @Youss17x";
+    int lw = np_text_measure(links, 18, true);
+    np_text_draw(mx + (mw - lw) / 2, my + 526, links, 18, true, np_rgba(145, 215, 255, 235));
+
+    /* Bottom PS5 Action Bar */
+    int fy = my + mh - 66;
+    int w1 = np_gfx_measure_ps_btn("X", DN->btn_continue);
+    int w2 = np_gfx_measure_ps_btn("TRI", DN->btn_support);
+    int w3 = np_gfx_measure_ps_btn("SQR", DN->btn_hide);
+    int total_w = w1 + w2 + w3 + 96;
+    int fx = mx + (mw - total_w) / 2;
+    np_gfx_draw_ps_btn(fx, fy, "X", DN->btn_continue);
+    fx += w1 + 48;
+    np_gfx_draw_ps_btn(fx, fy, "TRI", DN->btn_support);
+    fx += w2 + 48;
+    np_gfx_draw_ps_btn(fx, fy, "SQR", DN->btn_hide);
+}
+
+static void render_vip_input_modal(void) {
+    static const char *const k_vip_keys[5][10] = {
+        { "1","2","3","4","5","6","7","8","9","0" },
+        { "Q","W","E","R","T","Y","U","I","O","P" },
+        { "A","S","D","F","G","H","J","K","L","-" },
+        { "Z","X","C","V","B","N","M","@",".","_" },
+        { "@GMAIL","@OUTLK","@ICLD",".COM",".NET","+","CLR","DEL","OK","OK" }
+    };
+    const NpLangVip *VP = np_lang_vip_get(g_app.language, g_ps5_sys_lang);
+    np_gfx_rect(0, 0, NP_SCREEN_W, NP_SCREEN_H, np_rgba(4, 8, 18, 200));
+    int mw = 980, mh = 590;
+    int mx = (NP_SCREEN_W - mw) / 2;
+    int my = (NP_SCREEN_H - mh) / 2;
+    draw_glass_panel(mx, my, mw, mh, 32,
+                     np_rgba(68, 48, 24, 215), np_rgba(14, 18, 36, 242),
+                     np_rgba(255, 215, 120, 200), true);
+
+    int hw = np_text_measure(VP->kb_title, 23, true);
+    draw_shadow_text(mx + (mw - hw) / 2, my + 26, mw - 60, VP->kb_title, 23, np_rgba(255, 232, 165, 255));
+
+    int ix = mx + 44, iy = my + 72, iw = mw - 88, ih = 58;
+    draw_glass_panel(ix, iy, iw, ih, 18,
+                     np_rgba(10, 16, 32, 215), np_rgba(6, 10, 22, 235),
+                     np_rgba(255, 215, 120, 185), false);
+    char disp[128];
+    snprintf(disp, sizeof(disp), "%s_", g_app.vip_key);
+    np_text_draw_clipped(ix + 22, iy + 16, iw - 44, disp, 24, true, np_rgba(255, 255, 255, 255));
+
+    int kw = 78, kh = 56, kgx = 10, kgy = 10;
+    int total_kw = 10 * kw + 9 * kgx;
+    int kx0 = mx + (mw - total_kw) / 2;
+    int ky0 = my + 150;
+    for (int r = 0; r < 5; r++) {
+        for (int c = 0; c < 10; c++) {
+            if (r == 4 && c == 9) continue; /* Merged into single wide green OK key */
+            int kx = kx0 + c * (kw + kgx);
+            int ky = ky0 + r * (kh + kgy);
+            int bw2 = (r == 4 && c == 8) ? (kw * 2 + kgx) : kw;
+            bool sel = (r == g_kb_row && (c == g_kb_col || (r == 4 && c == 8 && g_kb_col == 9)));
+            const char *k = k_vip_keys[r][c];
+            if (sel) {
+                draw_crystal_active(kx, ky, bw2, kh, 14);
+            } else if (strcmp(k, "OK") == 0) {
+                draw_glass_panel(kx, ky, bw2, kh, 14,
+                                 np_rgba(40, 130, 82, 185), np_rgba(18, 64, 42, 215),
+                                 np_rgba(110, 255, 175, 180), false);
+            } else {
+                draw_glass_panel(kx, ky, bw2, kh, 14,
+                                 np_rgba(255, 255, 255, 24), np_rgba(16, 26, 48, 165),
+                                 np_rgba(200, 225, 255, 72), false);
+            }
+            int fsz = (strlen(k) > 3) ? 14 : 20;
+            int tw = np_text_measure(k, fsz, true);
+            np_text_draw(kx + (bw2 - tw) / 2, ky + (kh - fsz) / 2 - 2, k, fsz, true,
+                         sel ? np_rgba(255, 255, 255, 255) : np_rgba(232, 242, 255, 245));
+        }
+    }
+
+    int fy = my + mh - 54;
+    const char *l1 = "DEL";
+    int sw1 = np_gfx_measure_ps_btn("SQR", l1);
+    int sw2 = np_gfx_measure_ps_btn("L2",  VP->kb_clear);
+    int sw3 = np_gfx_measure_ps_btn("R2",  VP->kb_verify);
+    int sw4 = np_gfx_measure_ps_btn("O",   VP->kb_cancel);
+    int fx = mx + (mw - (sw1 + sw2 + sw3 + sw4 + 96)) / 2;
+    np_gfx_draw_ps_btn(fx, fy, "SQR", l1);           fx += sw1 + 32;
+    np_gfx_draw_ps_btn(fx, fy, "L2",  VP->kb_clear); fx += sw2 + 32;
+    np_gfx_draw_ps_btn(fx, fy, "R2",  VP->kb_verify);fx += sw3 + 32;
+    np_gfx_draw_ps_btn(fx, fy, "O",   VP->kb_cancel);
+}
+
 static void render_search_modal(void) {
     const NpLangExtra *E = cur_lang_ex();
     np_gfx_rect(0, 0, NP_SCREEN_W, NP_SCREEN_H, np_rgba(4, 8, 18, 195));
@@ -4120,13 +4367,17 @@ int main(void) {
     (void)np_check_mandatory_update(&g_app);
     if (!g_app.force_update_required) {
         (void)np_fetch_catalog(&g_app);
-        if (g_app.vip_key[0] && np_verify_vip_key(g_app.vip_key)) {
+        if (g_app.vip_key[0] && np_verify_vip_key(&g_app, g_app.vip_key)) {
             g_app.vip_active = true;
             for (int gi = 0; gi < g_app.game_count; gi++) {
                 if (g_app.games[gi].coming_soon && g_app.games[gi].pkg_url[0]) {
                     g_app.games[gi].coming_soon = false;
                 }
             }
+        }
+        /* Show developer welcome note on launch unless user opted out with Square */
+        if (g_app.modal == NP_MODAL_NONE && !g_app.hide_dev_note) {
+            g_app.modal = NP_MODAL_DEV_NOTE;
         }
         np_load_favorites(&g_app);
     }
@@ -4237,6 +4488,8 @@ int main(void) {
         else if (g_app.modal == NP_MODAL_DL_DEST) render_dl_dest_modal(sel);
         else if (g_app.modal == NP_MODAL_DEL_CONFIRM) render_del_confirm_modal();
         else if (g_app.modal == NP_MODAL_SEARCH) render_search_modal();
+        else if (g_app.modal == NP_MODAL_VIP_INPUT) render_vip_input_modal();
+        else if (g_app.modal == NP_MODAL_DEV_NOTE) render_dev_note_modal();
         else if (g_app.modal == NP_MODAL_MODS) render_mods_modal(sel);
         else if (g_app.modal == NP_MODAL_MANAGE) render_manage_modal(sel);
         else if (g_app.modal == NP_MODAL_INFO) render_info_modal(sel);

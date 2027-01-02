@@ -83,6 +83,7 @@ void np_refresh_game_mods_state(NpGame *g);
 /* Load/Save config.json and favorites.json */
 void np_load_config(NpApp *app);
 void np_save_config(const NpApp *app);
+bool np_verify_vip_key(NpApp *app, const char *code);
 void np_load_favorites(NpApp *app);
 void np_save_favorites(const NpApp *app);
 

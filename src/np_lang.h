@@ -1133,4 +1133,292 @@ static inline const NpLangV7 *np_lang_v7_get(int choice, int ps5_sys_lang) {
     return &k_lang_v7[idx];
 }
 
+typedef struct {
+    bool        is_rtl;
+    const char *badge;
+    const char *p1;
+    const char *p2;
+    const char *p2b; /* Optional 2nd explicit line for RTL right-alignment */
+    const char *p3;
+    const char *p3b; /* Optional 2nd explicit line for RTL right-alignment */
+    const char *quote;
+    const char *thanks;
+    const char *btn_continue;
+    const char *btn_support;
+    const char *btn_hide;
+} NpLangDevNote;
+
+static const NpLangDevNote k_lang_dev_note[NP_LANG_STR_COUNT] = {
+    /* 0 -> EN */
+    { false,
+      "★  A NOTE FROM THE DEVELOPER (youss17x)  ★",
+      "Running NextPort Store and developing PS5 ports carries real ongoing costs — high-speed servers, storage, and continuous development.",
+      "The games in this store are not ready-made copies — every single port takes massive effort and time to bring the full game natively to PS5 with full DualSense support, custom fixes, and add-ons delivered in a single click.",
+      NULL,
+      "I will keep bringing many more PS5 ports! NextPort stays 100% FREE for everyone — optional VIP support (€5/mo) unlocks Ultra-Fast Downloads, Early Access & Game Polls.",
+      NULL,
+      "\"Love for your brother what you love for yourself.\"",
+      "Thank you for your understanding and support — enjoy your time!",
+      "Continue to Store", "Support on Ko-fi (€5/mo)", "Don't show again" },
+    /* 1 -> DE */
+    { false,
+      "★  HINWEIS VOM ENTWICKLER (youss17x)  ★",
+      "Der Betrieb von NextPort Store und die Entwicklung von PS5-Ports verursachen echte laufende Kosten — schnelle Server, Speicher und ständige Weiterentwicklung.",
+      "Die Spiele hier sind keine fertigen Kopien — jeder Port kostet viel Mühe und Zeit, um das komplette Spiel nativ mit DualSense-Support, Fixes und Add-ons per einem Klick auf die PS5 zu bringen.",
+      NULL,
+      "Ich werde noch viele weitere PS5-Ports bringen! NextPort bleibt für alle 100% KOSTENLOS — optionaler VIP-Support (€5/Monat) bietet ultraschnelle Downloads, Early Access & Umfragen.",
+      NULL,
+      "„Wünsche deinem Bruder, was du dir selbst wünschst.“",
+      "Vielen Dank für euer Verständnis und eure Unterstützung — viel Spaß!",
+      "Zum Store", "Auf Ko-fi unterstützen (€5)", "Nicht mehr anzeigen" },
+    /* 2 -> ES */
+    { false,
+      "★  NOTA DEL DESARROLLADOR (youss17x)  ★",
+      "Mantener NextPort Store y desarrollar ports para PS5 conlleva gastos reales y constantes: servidores rápidos, almacenamiento y desarrollo continuo.",
+      "Los juegos de esta tienda no vienen hechos — cada port requiere mucho esfuerzo y tiempo para llevar el juego completo de forma nativa a PS5 con soporte DualSense, mejoras y extras en un solo clic.",
+      NULL,
+      "¡Seguiré trayendo muchos más juegos a PS5! NextPort sigue siendo 100% GRATIS para todos — el soporte VIP opcional (€5/mes) desbloquea descargas ultrarrápidas, acceso anticipado y votaciones.",
+      NULL,
+      "«Ama para tu hermano lo que amas para ti mismo.»",
+      "¡Gracias por vuestra comprensión y apoyo — disfrutad del juego!",
+      "Ir a la tienda", "Apoyar en Ko-fi (€5/mes)", "No volver a mostrar" },
+    /* 3 -> FR */
+    { false,
+      "★  MESSAGE DU DÉVELOPPEUR (youss17x)  ★",
+      "Faire tourner NextPort Store et développer des ports PS5 représente de vrais coûts continus : serveurs rapides, stockage et développement permanent.",
+      "Les jeux ici ne sont pas prêts à l'emploi — chaque port demande énormément d'efforts et de temps pour offrir le jeu complet sur PS5 avec support DualSense, correctifs et add-ons en un seul clic.",
+      NULL,
+      "Je continuerai à sortir plein d'autres jeux sur PS5 ! NextPort reste 100% GRATUIT pour tous — le soutien VIP optionnel (5 €/mois) débloque les téléchargements ultra-rapides, l'accès anticipé et les votes.",
+      NULL,
+      "« Aime pour ton frère ce que tu aimes pour toi-même. »",
+      "Merci pour votre compréhension et votre soutien — amusez-vous bien !",
+      "Continuer", "Soutenir sur Ko-fi (5 €/mois)", "Ne plus afficher" },
+    /* 4 -> IT */
+    { false,
+      "★  NOTA DELLO SVILUPPATORE (youss17x)  ★",
+      "Gestire NextPort Store e sviluppare port per PS5 comporta costi reali e continui: server veloci, spazio di archiviazione e sviluppo costante.",
+      "I giochi in questo store non sono già pronti — ogni port richiede grande impegno e tempo per portare il gioco completo su PS5 con supporto DualSense, fix e add-on in un solo clic.",
+      NULL,
+      "Continuerò a portare tantissimi altri giochi su PS5! NextPort resta 100% GRATIS per tutti — il supporto VIP opzionale (€5/mese) sblocca download ultraveloci, accesso anticipato e sondaggi.",
+      NULL,
+      "«Ama per tuo fratello ciò che ami per te stesso.»",
+      "Grazie per la comprensione e il supporto — buon divertimento!",
+      "Vai allo Store", "Supporta su Ko-fi (€5/mese)", "Non mostrare più" },
+    /* 5 -> NL */
+    { false,
+      "★  BERICHT VAN DE ONTWIKKELAAR (youss17x)  ★",
+      "Het draaien van NextPort Store en bouwen van PS5-ports brengt echte maandelijkse kosten met zich mee: snelle servers, opslag en doorlopende ontwikkeling.",
+      "De games hier zijn geen kant-en-klare bestanden — elke port kost enorm veel tijd en werk om het volledige spel met DualSense-ondersteuning, fixes en add-ons in één klik op PS5 te bieden.",
+      NULL,
+      "Ik blijf nog veel meer PS5-ports uitbrengen! NextPort blijft 100% GRATIS voor iedereen — optionele VIP-steun (€5/mnd) geeft ultrasnelle downloads, vroege toegang en stemrecht.",
+      NULL,
+      "\"Gun je broeder wat je jezelf gunt.\"",
+      "Bedankt voor jullie begrip en steun — veel speelplezier!",
+      "Naar de Store", "Steun op Ko-fi (€5/mnd)", "Niet meer tonen" },
+    /* 6 -> PL */
+    { false,
+      "★  WIADOMOŚĆ OD TWÓRCY (youss17x)  ★",
+      "Utrzymanie NextPort Store i tworzenie portów na PS5 wiąże się ze stałymi kosztami: szybkie serwery, przestrzeń dyskowa i ciągły rozwój.",
+      "Gry w tym sklepie nie są gotowcami — każdy port wymaga ogromu pracy i czasu, aby dostarczyć pełną grę na PS5 z obsługą DualSense, poprawkami i dodatkami jednym kliknięciem.",
+      NULL,
+      "Będę dodawać jeszcze więcej gier na PS5! NextPort pozostaje w 100% DARMOWY dla wszystkich — opcjonalne wsparcie VIP (€5/mies.) daje ultraszybkie pobieranie, wczesny dostęp i ankiety.",
+      NULL,
+      "„Życz swojemu bratu tego, czego życzysz sobie.”",
+      "Dziękuję za wyrozumiałość i wsparcie — miłej zabawy!",
+      "Przejdź do sklepu", "Wesprzyj na Ko-fi (€5)", "Nie pokazuj więcej" },
+    /* 7 -> PT-PT */
+    { false,
+      "★  NOTA DO PROGRAMADOR (youss17x)  ★",
+      "Manter a NextPort Store e desenvolver ports para PS5 tem custos reais e contínuos: servidores rápidos, armazenamento e desenvolvimento constante.",
+      "Os jogos nesta loja não vêm prontos — cada port exige muito esforço e tempo para trazer o jogo completo para a PS5 com suporte DualSense, correções e extras num só clique.",
+      NULL,
+      "Vou continuar a trazer muitos mais jogos para a PS5! A NextPort continua 100% GRÁTIS para todos — o apoio VIP opcional (€5/mês) desbloqueia downloads ultrarrápidos, acesso antecipado e votações.",
+      NULL,
+      "«Ama para o teu irmão o que amas para ti mesmo.»",
+      "Obrigado pela compreensão e apoio — diverte-te!",
+      "Ir para a Loja", "Apoiar no Ko-fi (€5/mês)", "Não mostrar novamente" },
+    /* 8 -> PT-BR */
+    { false,
+      "★  MENSAGEM DO DESENVOLVEDOR (youss17x)  ★",
+      "Manter a NextPort Store e desenvolver ports para PS5 gera custos reais todo mês: servidores rápidos, armazenamento e desenvolvimento contínuo.",
+      "Os jogos aqui não vêm prontos — cada port exige muito esforço e tempo para entregar o jogo completo no PS5 com suporte DualSense, correções e add-ons em apenas um clique.",
+      NULL,
+      "Vou continuar trazendo muitos outros jogos para o PS5! A NextPort continua 100% GRÁTIS para todos — o apoio VIP opcional (€5/mês) libera downloads ultrarrápidos, acesso antecipado e enquetes.",
+      NULL,
+      "\"Ame para o seu irmão o que você ama para si mesmo.\"",
+      "Obrigado pela compreensão e apoio — bom divertimento!",
+      "Continuar", "Apoiar no Ko-fi (€5/mês)", "Não mostrar novamente" },
+    /* 9 -> RU */
+    { false,
+      "★  СООБЩЕНИЕ ОТ РАЗРАБОТЧИКА (youss17x)  ★",
+      "Поддержка NextPort Store и разработка портов для PS5 требуют постоянных затрат: быстрые серверы, хранилище и непрерывная работа.",
+      "Игры здесь не готовые — каждый порт требует огромного труда и времени, чтобы полноценно перенести игру на PS5 с поддержкой DualSense, исправлениями и дополнениями в один клик.",
+      NULL,
+      "Я продолжу выпускать ещё больше игр на PS5! NextPort остаётся на 100% БЕСПЛАТНЫМ для всех — добровольная VIP-поддержка (€5/мес) открывает максимальную скорость, ранний доступ и голосования.",
+      NULL,
+      "«Желай своему брату того же, чего желаешь себе.»",
+      "Спасибо за понимание и поддержку — приятной игры!",
+      "В магазин", "Поддержать на Ko-fi (€5)", "Больше не показывать" },
+    /* 10 -> TR */
+    { false,
+      "★  GELİŞTİRİCİDEN NOT (youss17x)  ★",
+      "NextPort Store'u çalıştırmak ve PS5 portları geliştirmek sürekli maliyet gerektiriyor: yüksek hızlı sunucular, depolama ve aralıksız geliştirme.",
+      "Bu mağazadaki oyunlar hazır değil — her bir portu DualSense desteği, özel düzeltmeler ve eklentilerle tek tıkla PS5'e getirmek büyük emek ve zaman alıyor.",
+      NULL,
+      "PS5'e daha pek çok oyun getirmeye devam edeceğim! NextPort herkes için %100 ÜCRETSİZ kalacak — isteğe bağlı VIP destek (€5/ay) ultra hızlı indirme, erken erişim ve oylamaları açar.",
+      NULL,
+      "\"Kendin için sevdiğini kardeşin için de sev.\"",
+      "Anlayışınız ve desteğiniz için teşekkürler — iyi eğlenceler!",
+      "Mağazaya Geç", "Ko-fi'de Destekle (€5/ay)", "Bir daha gösterme" },
+    /* 11 -> AR */
+    { true,
+      "★  رسالة من مطور NextPort (youss17x)  ★",
+      "مشروع NextPort Store وتطوير بورتات PS5 يكلفني الكثير من السيرفرات والتخزين والتطوير المستمر.",
+      "الألعاب الموجودة هنا ليست ألعاباً جاهزة — بل أبذل فيها جهداً ووقتاً لنقل كل لعبة كاملة",
+      "كنسخة أصلية على PS5، بدعم كامل للتحكم والتعديلات والإضافات تصلك بضغطة زر واحدة فقط.",
+      "سأستمر بتقديم الكثير من الألعاب الكلاسيكية والحديثة باستمرار — المتجر مجاني 100% للجميع،",
+      "والدعم الاختياري (€5/شهر) يفتح التحميل فائق السرعة، الوصول المبكر، والتصويت للعبة القادمة.",
+      "« أحب لأخيك ما تحب لنفسك »",
+      "شكراً لكم على تفهمكم ودعمكم، وأتمنى لكم الاستمتاع بوقتكم!",
+      "متابعة إلى المتجر", "ادعم المشروع (Ko-fi)", "عدم الإظهار مجدداً" },
+    /* 12 -> FA */
+    { true,
+      "★  پیامی از توسعه‌دهنده NextPort (youss17x)  ★",
+      "نگهداری NextPort Store و ساخت پورت‌های PS5 هزینه واقعی سرور، فضای ذخیره‌سازی و توسعه مداوم دارد.",
+      "بازی‌های این فروشگاه آماده نیستند — برای انتقال کامل هر بازی به PS5 زمان و تلاش زیادی صرف می‌شود",
+      "با پشتیبانی کامل DualSense، بهینه‌سازی‌ها و افزونه‌ها که فقط با یک کلیک در اختیار شماست.",
+      "من به عرضه بازی‌های بیشتر برای PS5 ادامه می‌دهم — فروشگاه برای همه ۱۰۰٪ رایگان می‌ماند،",
+      "و حمایت اختیاری VIP (€5/ماه) دانلود فوق‌سریع، دسترسی زودهنگام و رأی‌گیری بازی بعدی را باز می‌کند.",
+      "« برای برادرت همان را بخواه که برای خودت می‌خواهی »",
+      "از درک و حمایت شما سپاسگزارم — از بازی لذت ببرید!",
+      "ورود به فروشگاه", "حمایت در Ko-fi (€5)", "دیگر نشان نده" },
+    /* 13 -> ID */
+    { false,
+      "★  PESAN DARI PENGEMBANG (youss17x)  ★",
+      "Menjalankan NextPort Store dan mengembangkan port PS5 membutuhkan biaya nyata setiap bulan: server cepat, penyimpanan, dan pengembangan berkelanjutan.",
+      "Game di toko ini bukan salinan jadi — setiap port membutuhkan kerja keras dan waktu besar agar berjalan penuh di PS5 dengan dukungan DualSense, perbaikan, dan add-on hanya dalam satu klik.",
+      NULL,
+      "Saya akan terus menghadirkan banyak game baru untuk PS5! NextPort tetap 100% GRATIS untuk semua — dukungan VIP opsional (€5/bln) membuka unduhan super cepat, akses awal & polling game.",
+      NULL,
+      "\"Cintailah saudaramu sebagaimana kamu mencintai dirimu sendiri.\"",
+      "Terima kasih atas pengertian dan dukungannya — selamat bermain!",
+      "Lanjut ke Toko", "Dukung di Ko-fi (€5/bln)", "Jangan tampilkan lagi" },
+    /* 14 -> UR */
+    { true,
+      "★  ڈیولپر کا پیغام — NextPort (youss17x)  ★",
+      "NextPort Store اور PS5 پورٹس چلانے پر تیز سرورز، اسٹوریج اور مسلسل محنت کے حقیقی اخراجات آتے ہیں۔",
+      "یہاں موجود گیمز بنی بنائی نہیں ہوتیں — ہر گیم کو مکمل طور پر PS5 پر لانے میں بہت محنت اور وقت لگتا ہے",
+      "مکمل DualSense سپورٹ، اصلاحات اور ایڈ آنز کے ساتھ جو آپ کو صرف ایک کلک میں ملتے ہیں۔",
+      "میں مزید بہت سی PS5 گیمز لاتا رہوں گا — یہ اسٹور سب کے لیے 100% مفت رہے گا،",
+      "اور اختیاری VIP سپورٹ (€5/ماہ) تیز ترین ڈاؤن لوڈ، ارلی ایکسیس اور ووٹنگ ان لاک کرتا ہے۔",
+      "« اپنے بھائی کے لیے وہی پسند کرو جو اپنے لیے پسند کرتے ہو »",
+      "آپ کی سمجھ اور سپورٹ کا شکریہ — اپنا وقت خوب انجوائے کریں!",
+      "اسٹور میں جائیں", "Ko-fi پر سپورٹ (€5)", "دوبارہ نہ دکھائیں" }
+};
+
+static inline const NpLangDevNote *np_lang_dev_note_get(int choice, int ps5_sys_lang) {
+    int idx = (choice <= 0) ? np_lang_from_ps5_sys(ps5_sys_lang) : (choice - 1);
+    if (idx < 0 || idx >= NP_LANG_STR_COUNT) idx = 0;
+    return &k_lang_dev_note[idx];
+}
+
+typedef struct {
+    const char *sup_desc;
+    const char *kofi_hdr;
+    const char *vip_tier_lbl;
+    const char *vip_enter_btn;
+    const char *kb_title;
+    const char *kb_clear;
+    const char *kb_verify;
+    const char *kb_cancel;
+    const char *toast_cleared;
+    const char *toast_expired;
+    const char *toast_dev_limit;
+    const char *toast_invalid;
+} NpLangVip;
+
+static const NpLangVip k_lang_vip[NP_LANG_STR_COUNT] = {
+    /* 0 -> EN */
+    { "VIP (€5/mo): Ultra-Fast Priority Downloads, Early Access to new PS5 ports, Game Polls & Hall of Fame!",
+      "Support on Ko-fi", "★ VIP Supporter  •  €5 / Month", "Enter VIP Email / Code",
+      "★ VIP Access — Enter Ko-fi Email or NP-XXXXXX Code", "Clear", "Verify VIP", "Cancel",
+      "VIP membership cleared", "VIP expired — renew on Ko-fi", "Max 2 PS5 consoles reached", "Invalid Ko-fi email or VIP code" },
+    /* 1 -> DE */
+    { "VIP (€5/Monat): Ultraschnelle Downloads, Early Access für neue PS5-Ports, Umfragen & Hall of Fame!",
+      "Auf Ko-fi unterstützen", "★ VIP-Unterstützer • €5 / Monat", "VIP E-Mail / Code",
+      "★ VIP-Zugang — Ko-fi E-Mail oder NP-XXXXXX eingeben", "Leeren", "VIP prüfen", "Abbrechen",
+      "VIP-Mitgliedschaft gelöscht", "VIP abgelaufen — auf Ko-fi erneuern", "Max. 2 PS5-Konsolen erreicht", "Ungültige E-Mail oder VIP-Code" },
+    /* 2 -> ES */
+    { "VIP (€5/mes): ¡Descargas ultrarrápidas, acceso anticipado a nuevos ports de PS5, votaciones y Hall of Fame!",
+      "Apoyar en Ko-fi", "★ Miembro VIP  •  €5 / Mes", "Introducir Email / Código VIP",
+      "★ Acceso VIP — Introduce tu email de Ko-fi o código NP-XXXXXX", "Borrar", "Verificar VIP", "Cancelar",
+      "Membresía VIP borrada", "VIP expirado — renueva en Ko-fi", "Máximo 2 consolas PS5 alcanzado", "Email de Ko-fi o código inválido" },
+    /* 3 -> FR */
+    { "VIP (5 €/mois) : Téléchargements ultra-rapides, accès anticipé aux nouveaux ports PS5, sondages & Hall of Fame !",
+      "Soutenir sur Ko-fi", "★ Membre VIP  •  5 € / Mois", "Email Ko-fi / Code VIP",
+      "★ Accès VIP — Entrez votre email Ko-fi ou code NP-XXXXXX", "Effacer", "Vérifier VIP", "Annuler",
+      "Accès VIP effacé", "VIP expiré — renouvelez sur Ko-fi", "Limite de 2 consoles PS5 atteinte", "Email Ko-fi ou code VIP invalide" },
+    /* 4 -> IT */
+    { "VIP (€5/mese): Download ultraveloci, accesso anticipato ai nuovi port PS5, sondaggi e Hall of Fame!",
+      "Supporta su Ko-fi", "★ Supporter VIP • €5 / Mese", "Email Ko-fi / Codice VIP",
+      "★ Accesso VIP — Inserisci email Ko-fi o codice NP-XXXXXX", "Pulisci", "Verifica VIP", "Annulla",
+      "Abbonamento VIP rimosso", "VIP scaduto — rinnova su Ko-fi", "Limite di 2 console PS5 raggiunto", "Email Ko-fi o codice non valido" },
+    /* 5 -> NL */
+    { "VIP (€5/mnd): Ultrasnelle downloads, vroege toegang tot nieuwe PS5-ports, polls & Hall of Fame!",
+      "Steun op Ko-fi", "★ VIP Supporter • €5 / Maand", "VIP E-mail / Code",
+      "★ VIP Toegang — Voer Ko-fi e-mail of NP-XXXXXX code in", "Wissen", "VIP testen", "Annuleren",
+      "VIP-lidmaatschap gewist", "VIP verlopen — verleng op Ko-fi", "Max. 2 PS5-consoles bereikt", "Ongeldige e-mail of VIP-code" },
+    /* 6 -> PL */
+    { "VIP (€5/mies.): Ultraszybkie pobieranie, wczesny dostęp do nowych portów PS5, ankiety i Hall of Fame!",
+      "Wesprzyj na Ko-fi", "★ VIP Supporter • €5 / Mies.", "E-mail Ko-fi / Kod VIP",
+      "★ Dostęp VIP — Wpisz e-mail Ko-fi lub kod NP-XXXXXX", "Wyczyść", "Sprawdź VIP", "Anuluj",
+      "Usunięto członkostwo VIP", "VIP wygasł — odnów na Ko-fi", "Osiągnięto limit 2 konsol PS5", "Nieprawidłowy e-mail lub kod VIP" },
+    /* 7 -> PT-PT */
+    { "VIP (€5/mês): Downloads ultrarrápidos, acesso antecipado a novos ports PS5, votações e Hall of Fame!",
+      "Apoiar no Ko-fi", "★ Apoiante VIP • €5 / Mês", "Email Ko-fi / Código VIP",
+      "★ Acesso VIP — Introduza o email Ko-fi ou código NP-XXXXXX", "Limpar", "Verificar VIP", "Cancelar",
+      "Acesso VIP removido", "VIP expirado — renove no Ko-fi", "Limite de 2 consolas PS5 atingido", "Email Ko-fi ou código inválido" },
+    /* 8 -> PT-BR */
+    { "VIP (€5/mês): Downloads ultrarrápidos, acesso antecipado a novos ports PS5, enquetes e Hall of Fame!",
+      "Apoiar no Ko-fi", "★ Apoiador VIP • €5 / Mês", "Email Ko-fi / Código VIP",
+      "★ Acesso VIP — Digite seu email Ko-fi ou código NP-XXXXXX", "Limpar", "Verificar VIP", "Cancelar",
+      "Assinatura VIP removida", "VIP expirado — renove no Ko-fi", "Limite de 2 consoles PS5 atingido", "Email Ko-fi ou código inválido" },
+    /* 9 -> RU */
+    { "VIP (€5/мес): Максимальная скорость загрузки, ранний доступ к новым портам PS5, опросы и Зал славы!",
+      "Поддержать на Ko-fi", "★ VIP-поддержка • €5 / Мес", "Email Ko-fi / Код VIP",
+      "★ VIP-доступ — Введите email Ko-fi или код NP-XXXXXX", "Очистить", "Проверить", "Отмена",
+      "VIP-подписка очищена", "VIP истёк — продлите на Ko-fi", "Достигнут лимит 2 консолей PS5", "Неверный email или код VIP" },
+    /* 10 -> TR */
+    { "VIP (€5/ay): Ultra hızlı indirmeler, yeni PS5 portlarına erken erişim, anketler ve Onur Listesi!",
+      "Ko-fi'de Destekle", "★ VIP Destekçi • €5 / Ay", "Ko-fi E-posta / VIP Kod",
+      "★ VIP Erişim — Ko-fi E-postası veya NP-XXXXXX Kodu Girin", "Temizle", "VIP Doğrula", "İptal",
+      "VIP üyeliği temizlendi", "VIP süresi doldu — Ko-fi'den yenileyin", "Maks. 2 PS5 konsol sınırına ulaşıldı", "Geçersiz Ko-fi e-postası veya VIP kodu" },
+    /* 11 -> AR */
+    { "اشتراك VIP (€5/شهر): تحميل فائق السرعة، وصول مبكر للألعاب الجديدة، تصويت الألعاب، واسمك في لوحة الشرف!",
+      "ادعمنا على Ko-fi", "★ VIP شهري  •  €5 / شهر", "تفعيل VIP",
+      "★ تفعيل VIP — أدخل إيميل Ko-fi أو كود NP-XXXXXX", "مسح", "تفعيل VIP", "إلغاء",
+      "تم مسح عضوية VIP", "انتهت صلاحية VIP — جدّد عبر Ko-fi", "تم الوصول للحد الأقصى للأجهزة (جهازان PS5)", "إيميل أو كود VIP غير صحيح" },
+    /* 12 -> FA */
+    { "اشتراک VIP (€5/ماه): دانلود فوق‌سریع، دسترسی زودهنگام به پورت‌های جدید PS5، رأی‌گیری و تالار افتخار!",
+      "حمایت در Ko-fi", "★ اشتراک VIP • €5 / ماه", "فعال‌سازی VIP",
+      "★ دسترسی VIP — ایمیل Ko-fi یا کد NP-XXXXXX را وارد کنید", "پاک کردن", "تأیید VIP", "لغو",
+      "اشتراک VIP پاک شد", "اشتراک VIP منقضی شد — در Ko-fi تمدید کنید", "حداکثر ۲ کنسول PS5 مجاز است", "ایمیل Ko-fi یا کد VIP نامعتبر است" },
+    /* 13 -> ID */
+    { "VIP (€5/bln): Unduhan Super Cepat, Akses Awal ke port PS5 baru, Polling Game & Hall of Fame!",
+      "Dukung di Ko-fi", "★ Supporter VIP • €5 / Bln", "Email Ko-fi / Kode VIP",
+      "★ Akses VIP — Masukkan Email Ko-fi atau Kode NP-XXXXXX", "Hapus", "Verifikasi", "Batal",
+      "Keanggotaan VIP dihapus", "VIP kedaluwarsa — perpanjang di Ko-fi", "Batas maks 2 konsol PS5 tercapai", "Email Ko-fi atau kode VIP tidak valid" },
+    /* 14 -> UR */
+    { "VIP (€5/ماہ): تیز ترین ڈاؤن لوڈ، نئی PS5 گیمز تک ارلی ایکسیس، گیم پولز اور ہال آف فیم!",
+      "Ko-fi پر سپورٹ کریں", "★ VIP سپورٹر • €5 / ماہ", "VIP فعال کریں",
+      "★ VIP رسائی — Ko-fi ای میل یا NP-XXXXXX کوڈ درج کریں", "صاف کریں", "تصدیق کریں", "منسوخ",
+      "VIP رکنیت صاف کر دی گئی", "VIP ختم ہو گیا — Ko-fi پر تجدید کریں", "زیادہ سے زیادہ 2 PS5 کنسولز کی حد پوری", "غلط Ko-fi ای میل یا VIP کوڈ" }
+};
+
+static inline const NpLangVip *np_lang_vip_get(int choice, int ps5_sys_lang) {
+    int idx = (choice <= 0) ? np_lang_from_ps5_sys(ps5_sys_lang) : (choice - 1);
+    if (idx < 0 || idx >= NP_LANG_STR_COUNT) idx = 0;
+    return &k_lang_vip[idx];
+}
+
 #endif /* NP_LANG_H */

@@ -134,7 +134,9 @@ typedef enum {
     NP_MODAL_LOG,
     NP_MODAL_MODS,
     NP_MODAL_DEL_CONFIRM,
-    NP_MODAL_DL_DEST
+    NP_MODAL_DL_DEST,
+    NP_MODAL_VIP_INPUT,
+    NP_MODAL_DEV_NOTE
 } NpModal;
 
 #define NP_MAX_BGFT_TRACK 8
@@ -230,9 +232,14 @@ typedef struct {
     char     supporters[24][40];
     int      supporter_count;
 
-    /* VIP Early Access Key (verified live against Cloudflare /vip-check) */
-    char     vip_key[64];
+    /* VIP Early Access & Supporter Membership (verified live against Cloudflare /vip-check?v=2) */
+    char     vip_key[96];
     bool     vip_active;
+    char     vip_name[48];
+    char     vip_tier[32];
+    int      vip_days_left;
+    char     vip_reason[24];
+    bool     hide_dev_note;
 
     /* Network diagnostics state (Settings -> Square Test Connection) */
     NpNetDiag net_diag;
